@@ -70,6 +70,7 @@ pub async fn voice_join(
     }
     slot.generation += 1;
     let generation = slot.generation;
+    slot.talk.set(!slot.push_to_talk);
     let channel = channel_id.clone();
     let sink: Sink = Arc::new(move |event: VoiceEvent| {
         use tauri::Manager;
@@ -107,6 +108,7 @@ pub async fn voice_join(
         source: mic_source(slot.input.clone()),
         gain: slot.gain.clone(),
         denoise: slot.denoise.clone(),
+        talk: slot.talk.clone(),
         deafen: Deafen::with_mic_before(deafened, mic_before_deaf),
         output: output::Sink::Device(slot.output.clone()),
         volumes: slot.volumes.clone(),
@@ -138,6 +140,7 @@ pub async fn voice_leave(
     let old = {
         let mut slot = voice.0.lock().await;
         slot.note_leave(request);
+        slot.talk.set(!slot.push_to_talk);
         slot.session.take()
     };
     if let Some(s) = old {
@@ -388,6 +391,53 @@ pub async fn set_voice_switches(
         slot.persist();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn voice_set_input_mode(
+    push_to_talk: bool,
+    voice: State<'_, VoiceState>,
+) -> AppResult<()> {
+    let mut slot = voice.0.lock().await;
+    slot.talk.set(!push_to_talk);
+    if slot.push_to_talk != push_to_talk {
+        slot.push_to_talk = push_to_talk;
+        slot.persist();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn voice_set_talk(open: bool, voice: State<'_, VoiceState>) -> AppResult<bool> {
+    let slot = voice.0.lock().await;
+    let asked = open;
+    let open = open || !slot.push_to_talk;
+    slot.talk.set(open);
+    log::info!(
+        "说话门 请求{} 结果{} 按键说话{} 语音{}",
+        u8::from(asked),
+        u8::from(open),
+        u8::from(slot.push_to_talk),
+        u8::from(slot.session.is_some())
+    );
+    Ok(open)
+}
+
+pub fn close_talk<R: tauri::Runtime>(app: &AppHandle<R>) {
+    use tauri::Manager;
+    let Some(voice) = app.try_state::<VoiceState>() else {
+        return;
+    };
+    if let Ok(slot) = voice.0.try_lock() {
+        slot.talk.set(!slot.push_to_talk);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let voice = app.state::<VoiceState>();
+        let slot = voice.0.lock().await;
+        slot.talk.set(!slot.push_to_talk);
+    });
 }
 
 #[derive(Clone, Serialize)]

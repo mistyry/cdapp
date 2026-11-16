@@ -1,10 +1,11 @@
 import { For, type JSX, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { anyMod, banFromGuild, kickFromGuild, kickFromVoice, modPerms, moveTargets, moveToVoice, setServerMute } from "../../stores/moderation";
 import { Portal } from "solid-js/web";
-import { AudioLines, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Menu, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
+import { AudioLines, AudioWaveform, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Keyboard, Menu, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
 import type { Channel, Guild } from "../../stores/types";
 import { accessState, dropSelfFromVoice, enterVoice, liveOf, loadDms, permsOf, retryAccess, selectChannel, selectDm, session, visible, voiceBlock } from "../../stores/session";
-import { canGoLive, canRejoin, denoise, setDenoise, dismissVoice, isSpeaking, disconnectVoice, latencyLevel, mic, micFailed, output, peerDenoised, setPeerDenoise, setPeerVolume, shareVolumeOf, toggleDeafen, togglePeerMute, toggleMic, voice, voiceActive, voiceStatusText, volumeOf, type VoicePeer } from "../../stores/voice";
+import { canGoLive, canRejoin, denoise, setDenoise, dismissVoice, inputMode, isSpeaking, disconnectVoice, latencyLevel, mic, micFailed, output, peerDenoised, pttHeld, setPeerDenoise, setPeerVolume, SHARE_VOLUME_MAX, shareVolumeOf, toggleDeafen, togglePeerMute, toggleMic, voice, voiceActive, voiceStatusText, volumeOf, type VoicePeer } from "../../stores/voice";
+import { wheelAdjust } from "../../lib/wheelStep";
 import { shareSdkReady } from "../../stores/sounds";
 import { share, sharing, stopShare } from "../../stores/share";
 import { selfWatchable, setShareVolume, toggleShareMute, watchFromList } from "../../stores/watch";
@@ -14,7 +15,7 @@ import { DM_VIEW, currentChannelId, currentChatCode, ui, setUi } from "../../sto
 import RangeSlider from "../common/RangeSlider";
 import Avatar from "../common/Avatar";
 import { ChannelSkeleton, DmSkeleton } from "../common/Skeleton";
-import { DenoiseMenu, DeviceMenu, VolumePop, type AudioKind } from "./AudioPanel";
+import { DenoiseMenu, DeviceMenu, ModeMenu, VolumePop, setVolumeOf, volumeOf as volumeOf_, type AudioKind } from "./AudioPanel";
 import { openSharePicker } from "./ScreenSharePicker";
 import { Caret, DenoiseOff, HeadphoneOffIcon, MicOffIcon, SpeakerOffMark, KookHash, LockIcon, VoiceIcon } from "../common/icons";
 import { channelIcon } from "../../lib/channelIcon";
@@ -56,7 +57,7 @@ function MemberMenu(p: { peer: VoicePeer; self: boolean; name: string; x: number
         <Show when={p.self} fallback={
           <div class="member-volume">
             <div class="member-volume-head">用户音量</div>
-            <div class="member-volume-row">
+            <div class="member-volume-row" onWheel={wheelAdjust(() => volumeOf(p.peer.id), (v) => void setPeerVolume(p.peer.id, v), () => 200)}>
               <RangeSlider value={volumeOf(p.peer.id)} max={200} label={`${p.name} 的音量`} onInput={(v) => void setPeerVolume(p.peer.id, v)} />
               <button class="icon-btn menu-trail" aria-pressed={volumeOf(p.peer.id) === 0} data-tip={volumeOf(p.peer.id) === 0 ? "取消静音" : "静音"} aria-label={volumeOf(p.peer.id) === 0 ? "取消静音" : "静音"} onClick={() => void togglePeerMute(p.peer.id)}>
                 {volumeOf(p.peer.id) === 0 ? <SpeakerOffMark size={18} /> : <Volume2 size={18} />}
@@ -64,8 +65,8 @@ function MemberMenu(p: { peer: VoicePeer; self: boolean; name: string; x: number
             </div>
             <Show when={liveOf(voice.channelId, p.peer.id)}>
               <div class="member-volume-head">屏幕共享音量</div>
-              <div class="member-volume-row">
-                <RangeSlider value={shareVolumeOf(p.peer.id)} max={200} label={`${p.name} 的屏幕共享音量`} onInput={(v) => void setShareVolume(p.peer.id, v)} />
+              <div class="member-volume-row" onWheel={wheelAdjust(() => shareVolumeOf(p.peer.id), (v) => void setShareVolume(p.peer.id, v), () => SHARE_VOLUME_MAX)}>
+                <RangeSlider value={shareVolumeOf(p.peer.id)} max={SHARE_VOLUME_MAX} label={`${p.name} 的屏幕共享音量`} onInput={(v) => void setShareVolume(p.peer.id, v)} />
                 <button class="icon-btn menu-trail" aria-pressed={shareVolumeOf(p.peer.id) === 0} data-tip={shareVolumeOf(p.peer.id) === 0 ? "取消静音屏幕共享" : "静音屏幕共享"} aria-label={shareVolumeOf(p.peer.id) === 0 ? "取消静音屏幕共享" : "静音屏幕共享"} onClick={() => void toggleShareMute(p.peer.id)}>
                   {shareVolumeOf(p.peer.id) === 0 ? <SpeakerOffMark size={18} /> : <Volume2 size={18} />}
                 </button>
@@ -356,7 +357,7 @@ function VoiceBox() {
     for (const g of session.guilds) for (const grp of g.groups) for (const c of grp.channels) if (c.id === voice.channelId) return c.name;
     return "语音频道";
   };
-  const [menu, setMenu] = createSignal<{ kind: AudioKind | "denoise"; x: number; y: number } | null>(null);
+  const [menu, setMenu] = createSignal<{ kind: AudioKind | "denoise" | "mode"; x: number; y: number } | null>(null);
   const [hover, setHover] = createSignal<AudioKind | null>(null);
   const [dragging, setDragging] = createSignal(false);
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -384,7 +385,7 @@ function VoiceBox() {
     voice.phase === "connecting" || voice.phase === "reconnecting" ? { text: "连接中", cls: "pending" }
       : justConnected() ? { text: "已连接", cls: "done" }
         : null;
-  const openMenu = (e: MouseEvent, kind: AudioKind | "denoise") => {
+  const openMenu = (e: MouseEvent, kind: AudioKind | "denoise" | "mode") => {
     e.preventDefault();
     setHover(null);
     const btn = (e.currentTarget as Element).getBoundingClientRect();
@@ -392,6 +393,7 @@ function VoiceBox() {
     const x = Math.max(8 + half, Math.min(window.innerWidth - 8 - half, btn.left + btn.width / 2));
     setMenu((m) => (m?.kind === kind ? null : { kind, x, y: window.innerHeight - btn.top }));
   };
+  let modeBtn: HTMLButtonElement | undefined;
   let dnBtn: HTMLButtonElement | undefined;
   let inBtn: HTMLButtonElement | undefined;
   let outBtn: HTMLButtonElement | undefined;
@@ -427,7 +429,19 @@ function VoiceBox() {
         </div>
       </Show>
       <div class="voice-ctrls">
-        <button class="mode" disabled data-tip="持续开麦" aria-label="语音感应" aria-description="持续开麦">语音感应</button>
+        <button
+          ref={modeBtn}
+          class="mode"
+          classList={{ held: pttHeld() }}
+          aria-haspopup="menu"
+          aria-expanded={menu()?.kind === "mode"}
+          aria-label="输入模式"
+          data-tip="切换输入模式"
+          onClick={(e) => openMenu(e, "mode")}
+        >
+          {inputMode() === "ptt" ? <Keyboard size={16} /> : <AudioWaveform size={16} />}
+          {inputMode() === "ptt" ? "按键说话" : "语音感应"}
+        </button>
         <div class="ctrls">
           <button
             ref={dnBtn}
@@ -442,7 +456,7 @@ function VoiceBox() {
           >
             {denoise() ? <AudioLines size={20} /> : <DenoiseOff size={20} />}
           </button>
-          <div class="ctrl-wrap" {...hoverProps("input")} onContextMenu={(e) => openMenu(e, "input")}>
+          <div class="ctrl-wrap" {...hoverProps("input")} onContextMenu={(e) => openMenu(e, "input")} onWheel={wheelAdjust(() => volumeOf_("input"), (v) => setVolumeOf("input", v), () => 200)}>
             <button
               ref={inBtn}
               class="icon-btn"
@@ -457,7 +471,7 @@ function VoiceBox() {
             </button>
             <Show when={hover() === "input" && !menu()}><VolumePop kind="input" onDrag={setDragging} /></Show>
           </div>
-          <div class="ctrl-wrap" {...hoverProps("output")} onContextMenu={(e) => openMenu(e, "output")}>
+          <div class="ctrl-wrap" {...hoverProps("output")} onContextMenu={(e) => openMenu(e, "output")} onWheel={wheelAdjust(() => volumeOf_("output"), (v) => setVolumeOf("output", v), () => 200)}>
             <button
               ref={outBtn}
               class="icon-btn"
@@ -475,11 +489,11 @@ function VoiceBox() {
         </div>
         <Show when={menu()} keyed>
           {(m) => {
-            const close = (refocus: boolean) => { const b = m.kind === "denoise" ? dnBtn : m.kind === "input" ? inBtn : outBtn; setMenu(null); if (refocus) b?.focus(); };
+            const close = (refocus: boolean) => { const b = m.kind === "mode" ? modeBtn : m.kind === "denoise" ? dnBtn : m.kind === "input" ? inBtn : outBtn; setMenu(null); if (refocus) b?.focus(); };
             return (
               <Portal>
                 <div class="pop-anchor" style={{ left: `${m.x}px`, bottom: `${m.y}px` }}>
-                  {m.kind === "denoise" ? <DenoiseMenu x={0} onClose={close} /> : <DeviceMenu kind={m.kind} x={0} onClose={close} />}
+                  {m.kind === "mode" ? <ModeMenu onClose={close} /> : m.kind === "denoise" ? <DenoiseMenu x={0} onClose={close} /> : <DeviceMenu kind={m.kind} x={0} onClose={close} />}
                 </div>
               </Portal>
             );

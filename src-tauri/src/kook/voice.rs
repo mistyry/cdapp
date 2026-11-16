@@ -57,7 +57,7 @@ use self::connect::{Live, Slots, attempt};
 use self::event::id_of;
 use self::mic::{MicRun, ProducerDone, own_say, producer_queue};
 use self::outcome::{Lost, Outcome, closed_outcome, failed_join, lost, settle_lost};
-use self::play::{Play, new_mixer};
+use self::play::{Play, headset_queue, new_mixer};
 use self::prefs::{Ctl, Prefs, deafen_prefs, mute_prefs, offline_ctl, output_event, prefs_get};
 use self::room::{LinkMeter, Room};
 use self::run::run;

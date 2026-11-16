@@ -5,8 +5,8 @@ use super::{
     Inbound, Instant, Leg, LinkMeter, Live, Lost, Media, MediaEvent, MicCtl, MicRun, Outcome,
     OutputEvent, PcState, Phase, Play, Prefs, ProducerDone, Room, SPEAK_EVERY, SPEAK_TICK,
     STATS_EVERY, Signal, Sink, Slots, SystemTime, Throttle, UpStats, Value, VoiceEvent,
-    closed_outcome, deafen_prefs, health, json, lost, mpsc, mute_prefs, new_mixer, own_say,
-    prefs_get, producer_queue, settle_lost,
+    closed_outcome, deafen_prefs, headset_queue, health, json, lost, mpsc, mute_prefs, new_mixer,
+    own_say, prefs_get, producer_queue, settle_lost,
 };
 
 const QUIET_LOG_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
@@ -37,6 +37,7 @@ pub(super) async fn run(
         device: None,
         live: false,
         headset: live.headset,
+        headset_ops: headset_queue(signal.clone()),
         throttle: Throttle::new(SPEAK_EVERY),
         since: None,
         failed_at: None,
@@ -122,7 +123,6 @@ pub(super) async fn run_loop(
     let mut tracks: std::collections::HashMap<u32, (Instant, u64)> =
         std::collections::HashMap::new();
     let mut quiet: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    let mut received: u64 = 0;
     loop {
         tokio::select! {
             _ = check.tick() => {
@@ -135,15 +135,6 @@ pub(super) async fn run_loop(
                     }
                 }
                 let checked = health.check(now, SystemTime::now());
-                let expecting = connected && !play.headset && room.expects_audio(&tracks);
-                if let Some(idle) = health.on_recv(received, expecting, now) {
-                    log::warn!(
-                        "语音接收停止 {}s，收包 {received}，重建；{}",
-                        idle.as_secs(),
-                        room.describe(&tracks, now),
-                    );
-                    return (Outcome::Lost(Lost { message: health::Problem::RecvStalled.message().into(), urgent: false, stable: false }), false);
-                }
                 if let Some((mono, wall)) = checked.gap {
                     log::warn!(
                         "语音检查间隔异常：单调 {}ms，系统 {}ms；媒体断开 {:?}；{}",
@@ -289,7 +280,6 @@ pub(super) async fn run_loop(
                 }
                 let t = tracks.entry(pkt.ssrc).or_insert((now, 0));
                 *t = (now, t.1 + 1);
-                received += 1;
                 if let Ok(mut m) = play.mixer.lock() {
                     m.push(pkt.ssrc, pkt.sequence, pkt.timestamp, pkt.payload);
                 }

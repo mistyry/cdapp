@@ -11,6 +11,8 @@ use crate::kook::voice::VoiceSession;
 mod dm;
 mod gateway;
 mod guild;
+#[cfg(desktop)]
+mod hotkey;
 mod message;
 mod moderation;
 mod session;
@@ -23,6 +25,8 @@ mod voice;
 pub use dm::*;
 pub use gateway::*;
 pub use guild::*;
+#[cfg(desktop)]
+pub use hotkey::*;
 pub use message::*;
 pub use moderation::*;
 pub use session::*;
@@ -59,6 +63,8 @@ pub struct VoiceSlot {
     pub effects_off: Vec<u8>,
     pub muted: bool,
     pub deafened: bool,
+    pub push_to_talk: bool,
+    pub talk: crate::audio::capture::Talk,
     pub test: Option<crate::audio::loopback::Loopback>,
 }
 
@@ -73,8 +79,10 @@ impl VoiceSlot {
             effects_off: p.effects_off.clone(),
             muted: p.muted,
             deafened: p.deafened,
+            push_to_talk: p.push_to_talk,
             ..Self::default()
         };
+        slot.talk.set(!p.push_to_talk);
         slot.gain.set(p.gain);
         slot.denoise.set(p.denoise);
         slot.denoise.set_mode(p.denoise_mode);
@@ -94,6 +102,7 @@ impl VoiceSlot {
             deafened: self.deafened,
             denoise: self.denoise.on(),
             denoise_mode: self.denoise.mode(),
+            push_to_talk: self.push_to_talk,
         }
     }
 
@@ -272,6 +281,20 @@ pub(crate) async fn stop_share(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{AppState, VoiceSlot, reset};
+
+    #[test]
+    fn push_to_talk_starts_with_closed_gate_and_round_trips() {
+        let p = crate::audio::store::AudioPrefs {
+            push_to_talk: true,
+            ..Default::default()
+        };
+        let slot = VoiceSlot::from_prefs(&p);
+        assert!(slot.push_to_talk);
+        assert!(!slot.talk.open());
+        assert!(slot.prefs().push_to_talk);
+        let slot = VoiceSlot::from_prefs(&crate::audio::store::AudioPrefs::default());
+        assert!(slot.talk.open());
+    }
 
     #[test]
     fn reset_stops_gateway_and_clears_token() {

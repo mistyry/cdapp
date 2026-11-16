@@ -7,7 +7,6 @@ pub const DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 pub const SLEEP_SKEW: Duration = Duration::from_secs(5);
 pub const STALL_GAP: Duration = Duration::from_secs(10);
 pub const STABLE_AFTER: Duration = Duration::from_secs(30);
-pub const RECV_STALL: Duration = Duration::from_secs(15);
 const BACKOFF_MAX: Duration = Duration::from_secs(8);
 
 #[must_use]
@@ -20,7 +19,6 @@ pub fn backoff(attempt: u32) -> Duration {
 pub enum Problem {
     Slept,
     Disconnected,
-    RecvStalled,
 }
 
 impl Problem {
@@ -29,7 +27,6 @@ impl Problem {
         match self {
             Self::Slept => "系统唤醒后重新连接",
             Self::Disconnected => "媒体连接已断开",
-            Self::RecvStalled => "接收语音中断",
         }
     }
 
@@ -49,27 +46,9 @@ pub struct Checked {
 pub struct Health {
     down: [Option<Instant>; 2],
     tick: Option<(Instant, SystemTime)>,
-    recv: Option<(u64, Instant)>,
 }
 
 impl Health {
-    pub fn on_recv(&mut self, total: u64, expecting: bool, now: Instant) -> Option<Duration> {
-        if !expecting {
-            self.recv = None;
-            return None;
-        }
-        match self.recv {
-            Some((n, since)) if n == total => {
-                let idle = now.saturating_duration_since(since);
-                (idle >= RECV_STALL).then_some(idle)
-            }
-            _ => {
-                self.recv = Some((total, now));
-                None
-            }
-        }
-    }
-
     #[cfg(any(test, feature = "test-media"))]
     pub fn fake_sleep(&mut self) {
         if let Some((_, w)) = self.tick.as_mut() {
@@ -292,19 +271,17 @@ mod tests {
     }
 
     #[test]
-    fn stalled_receive_is_detected_only_while_expecting_audio() {
-        let t0 = Instant::now();
+    fn remote_silence_for_an_hour_never_triggers_rebuild() {
+        let (t0, w0) = (Instant::now(), SystemTime::now());
         let mut h = Health::default();
-        assert_eq!(h.on_recv(100, true, t0), None);
-        assert_eq!(h.on_recv(150, true, t0 + 10 * S), None);
-        assert_eq!(h.on_recv(150, true, t0 + 24 * S), None);
-        assert_eq!(h.on_recv(150, true, t0 + 25 * S), Some(15 * S));
-        assert_eq!(h.on_recv(150, false, t0 + 26 * S), None);
-        assert_eq!(h.on_recv(150, true, t0 + 27 * S), None);
-        assert_eq!(h.on_recv(150, true, t0 + 41 * S), None);
-        assert_eq!(h.on_recv(150, true, t0 + 42 * S), Some(15 * S));
-        assert_eq!(h.on_recv(151, true, t0 + 43 * S), None);
-        assert!(!Problem::RecvStalled.urgent());
+        for k in 0..=1800 {
+            assert_eq!(
+                h.check(t0 + 2 * k * S, w0 + 2 * k * S).problem,
+                None,
+                "对方静默 {}s 时触发了重建",
+                2 * k
+            );
+        }
     }
 
     #[test]

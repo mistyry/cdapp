@@ -29,6 +29,26 @@ pub fn live_captures() -> usize {
     LIVE_THREADS.load(Ordering::SeqCst)
 }
 
+#[derive(Debug, Clone)]
+pub struct Talk(Arc<AtomicBool>);
+
+impl Default for Talk {
+    fn default() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+}
+
+impl Talk {
+    #[must_use]
+    pub fn open(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn set(&self, open: bool) {
+        self.0.store(open, Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputDevice {
@@ -157,6 +177,7 @@ impl Capture {
         gain: Gain,
         denoise: Denoise,
         uplink: Uplink,
+        talk: Talk,
         epoch: u64,
         events: mpsc::UnboundedSender<CaptureEvent>,
     ) -> Self {
@@ -207,7 +228,7 @@ impl Capture {
                 });
             }
         }
-        let sender = tauri::async_runtime::spawn(pump(frames.clone(), uplink, epoch, events));
+        let sender = tauri::async_runtime::spawn(pump(frames.clone(), uplink, talk, epoch, events));
         Self {
             stop,
             wake,
@@ -255,6 +276,7 @@ impl Capture {
 async fn pump(
     frames: Frames,
     uplink: Uplink,
+    talk: Talk,
     epoch: u64,
     events: mpsc::UnboundedSender<CaptureEvent>,
 ) -> u64 {
@@ -277,6 +299,9 @@ async fn pump(
     loop {
         frames.ready.notified().await;
         while let Some((pcm, dropped)) = frames.pop(&mut reported) {
+            if !talk.open() {
+                continue;
+            }
             let len = match enc.encode(&pcm, &mut out) {
                 Ok(l) => l,
                 Err(e) => {
@@ -702,6 +727,17 @@ fn run_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talk_gate_is_shared_and_open_by_default() {
+        let t = Talk::default();
+        assert!(t.open());
+        let c = t.clone();
+        c.set(false);
+        assert!(!t.open());
+        t.set(true);
+        assert!(c.open());
+    }
 
     #[test]
     fn missing_selected_device_falls_back_to_default() {

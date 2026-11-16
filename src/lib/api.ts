@@ -24,7 +24,7 @@ async function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions
 }
 
 export type InputDevice = { id: string; name: string; default: boolean };
-export type AudioPrefs = { input: string | null; output: string | null; gain: number; master: number; effectVolume: number; effectsOff: number[]; muted: boolean; deafened: boolean; denoise?: boolean; denoiseMode?: DenoiseMode };
+export type AudioPrefs = { input: string | null; output: string | null; gain: number; master: number; effectVolume: number; effectsOff: number[]; muted: boolean; deafened: boolean; denoise?: boolean; denoiseMode?: DenoiseMode; pushToTalk?: boolean };
 export type DenoiseMode = "kook" | "rnnoise";
 
 export type ChannelDto = {
@@ -95,6 +95,12 @@ export type WatchEvent =
   | { kind: "stats"; kbps: number; width: number; height: number; stalls: number }
   | { kind: "paused"; paused: boolean }
   | { kind: "ended"; message: string | null };
+
+export type HotkeyEntry = { action: string; keys: string } & (
+  | { status: "registered" | "invalid" | "suspended" }
+  | { status: "duplicate"; with: string }
+  | { status: "failed"; message: string }
+);
 
 export const api = {
   storageInfo: () => invoke<StorageInfo>("storage_info"),
@@ -194,6 +200,13 @@ export const api = {
   voiceSetDenoise: (on: boolean, mode?: DenoiseMode) => invoke<void>("voice_set_denoise", { on, mode: mode ?? null }),
   audioPrefs: () => invoke<AudioPrefs>("audio_prefs"),
   setVoiceSwitches: (muted: boolean, deafened: boolean) => invoke<void>("set_voice_switches", { muted, deafened }),
+  voiceSetInputMode: (pushToTalk: boolean) => invoke<void>("voice_set_input_mode", { pushToTalk }),
+  voiceSetTalk: (open: boolean) => invoke<boolean>("voice_set_talk", { open }),
+  hotkeyList: () => invoke<HotkeyEntry[]>("hotkey_list"),
+  hotkeyBind: (action: string, keys: string | null) => invoke<HotkeyEntry[]>("hotkey_bind", { action, keys }),
+  hotkeyReload: () => invoke<HotkeyEntry[]>("hotkey_reload"),
+  hotkeySuspend: (on: boolean, token: number) => invoke<HotkeyEntry[]>("hotkey_suspend", { on, token }),
+  hotkeyHeld: (action: string) => invoke<boolean>("hotkey_held", { action }),
   effectPlay: (id: number, preview = false) => invoke<void>("effect_play", { id, preview }),
   effectPlayItem: (item: number) => invoke<void>("effect_play_item", { item }),
   setEffectVolume: (percent: number) => invoke<void>("set_effect_volume", { percent }),

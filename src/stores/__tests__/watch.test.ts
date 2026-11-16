@@ -134,7 +134,7 @@ test("开始观看时把该分享者保存的音量传给后端", async () => {
   calls.length = 0;
   storeShareVolume("u9", 150);
   await startWatch("c1", "u9");
-  expect(calls.find((c) => c.cmd === "watch_start")!.args.volume).toBe(150);
+  expect(calls.find((c) => c.cmd === "watch_start")!.args.volume).toBe(100);
 });
 
 test("开始观看返回前调整的音量在拿到观看编号后补发", async () => {

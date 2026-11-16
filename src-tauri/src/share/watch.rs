@@ -14,6 +14,7 @@ const KEY_FRAME_EVERY: Duration = Duration::from_secs(1);
 const OWN_KEY_FRAME_EVERY: Duration = Duration::from_secs(5);
 const GOP_LIMIT: usize = 16 << 20;
 const AGORA_REJOIN_EVERY: Duration = Duration::from_secs(10);
+const KEY_CHECK_AFTER: Duration = Duration::from_secs(2);
 const REFRESH_EVERY: Duration = Duration::from_secs(12 * 3600);
 const MAX_RESUMES: u32 = 3;
 
@@ -210,6 +211,10 @@ impl Gate {
     fn want_frame(&self, on: bool) {
         self.want_frame
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn waiting(&self) -> bool {
+        self.waiting_key.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn pass(&self, key: bool) -> (bool, bool) {
@@ -520,6 +525,7 @@ async fn watch_once(
         let mut refresh = tokio::time::interval(REFRESH_EVERY);
         refresh.tick().await;
         let mut last_key: Option<tokio::time::Instant> = None;
+        let mut retry: Option<tokio::time::Instant> = None;
         let mut paused = false;
         let mut waiting = false;
         let wait = |waiting: &mut bool| {
@@ -543,7 +549,7 @@ async fn watch_once(
                 c = control.recv() => match c {
                     Some(Control::KeyFrame) => {
                         gate.need_key();
-                        request_key(held, &mut last_key, Why::Decoder).await;
+                        retry = request_key(held, &mut last_key, Why::Decoder).await.or(retry);
                     }
                     Some(Control::Redirected { complete }) => {
                         if paused {
@@ -564,7 +570,13 @@ async fn watch_once(
                     if forward.is_finished() {
                         return Err(AppError::Other("画面已无法送达界面".into()));
                     }
-                    request_key(held, &mut last_key, Why::Dropped).await;
+                    retry = request_key(held, &mut last_key, Why::Dropped).await.or(retry);
+                }
+                () = until(retry) => {
+                    retry = None;
+                    if key_overdue(&gate, paused, waiting) {
+                        retry = request_key(held, &mut last_key, Why::Dropped).await;
+                    }
                 }
                 e = events.recv() => match e {
                     Some(WatchEvent::RoomState(0)) => {
@@ -591,6 +603,7 @@ async fn watch_once(
                         gate.want_frame(false);
                         state(WatchState::Playing);
                         request_key(held, &mut last_key, Why::Subscribed).await;
+                        retry = check_key_later(retry, tokio::time::Instant::now());
                     }
                     Some(WatchEvent::Unpublished(reason)) => {
                         log::info!("分享者取消发布屏幕流：{reason}");
@@ -608,6 +621,7 @@ async fn watch_once(
                         rearm(&gate, paused, waiting);
                         if !p {
                             request_key(held, &mut last_key, Why::Resumed).await;
+                            retry = check_key_later(retry, tokio::time::Instant::now());
                         }
                     }
                     Some(WatchEvent::TokenWillExpire) => renew(api, req, held).await?,
@@ -650,16 +664,42 @@ fn rearm(gate: &Gate, paused: bool, waiting: bool) {
     }
 }
 
-async fn request_key(held: &mut Option<Watch>, last: &mut Option<tokio::time::Instant>, why: Why) {
-    let Some(target) = held.as_ref().map(|w| (w.is_own(), w.vendor())) else {
-        return;
-    };
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn key_overdue(gate: &Gate, paused: bool, waiting: bool) -> bool {
+    !paused && !waiting && gate.waiting()
+}
+
+fn check_key_later(
+    retry: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    retry.or(Some(now + KEY_CHECK_AFTER))
+}
+
+fn throttled(
+    last: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+    every: Duration,
+) -> Option<tokio::time::Instant> {
+    last.map(|t| t + every).filter(|due| *due > now)
+}
+
+async fn request_key(
+    held: &mut Option<Watch>,
+    last: &mut Option<tokio::time::Instant>,
+    why: Why,
+) -> Option<tokio::time::Instant> {
+    let target = held.as_ref().map(|w| (w.is_own(), w.vendor()))?;
     let now = tokio::time::Instant::now();
-    let Some(every) = key_interval(target, why) else {
-        return;
-    };
-    if last.is_some_and(|t| now - t < every) {
-        return;
+    let every = key_interval(target, why)?;
+    if let Some(due) = throttled(*last, now, every) {
+        return Some(due);
     }
     *last = Some(now);
     match target {
@@ -670,6 +710,7 @@ async fn request_key(held: &mut Option<Watch>, last: &mut Option<tokio::time::In
     if let Err(e) = call(held, super::bridge::Watch::key_frame).await {
         log::debug!("请求关键帧失败：{e}");
     }
+    None
 }
 
 fn key_interval((own, vendor): (bool, Vendor), why: Why) -> Option<Duration> {
@@ -744,6 +785,49 @@ mod tests {
         assert_eq!(own_vendor(Some(Vendor::Agora)).unwrap(), Vendor::Agora);
         assert_eq!(own_vendor(Some(Vendor::Volc)).unwrap(), Vendor::Volc);
         assert_eq!(own_vendor(None).unwrap_err().to_string(), "没有在屏幕共享");
+    }
+
+    #[test]
+    fn throttled_request_reports_when_due() {
+        let now = tokio::time::Instant::now();
+        let every = AGORA_REJOIN_EVERY;
+        assert_eq!(throttled(None, now, every), None);
+        assert_eq!(throttled(Some(now - every), now, every), None);
+        let last = now - Duration::from_secs(3);
+        assert_eq!(throttled(Some(last), now, every), Some(last + every));
+    }
+
+    #[test]
+    fn published_schedules_key_check() {
+        let now = tokio::time::Instant::now();
+        assert_eq!(check_key_later(None, now), Some(now + KEY_CHECK_AFTER));
+        let earlier = now + Duration::from_millis(500);
+        assert_eq!(check_key_later(Some(earlier), now), Some(earlier));
+        assert!(KEY_CHECK_AFTER < AGORA_REJOIN_EVERY);
+    }
+
+    #[test]
+    fn key_overdue_only_while_playing_and_gated() {
+        let g = Gate::new();
+        g.pass(true);
+        g.need_key();
+        assert!(key_overdue(&g, false, false));
+        assert!(!key_overdue(&g, true, false));
+        assert!(!key_overdue(&g, false, true));
+        g.pass(true);
+        assert!(!key_overdue(&g, false, false));
+    }
+
+    #[test]
+    fn gate_reports_waiting_until_key() {
+        let g = Gate::new();
+        assert!(g.waiting());
+        assert_eq!(g.pass(false), (false, false));
+        assert!(g.waiting());
+        assert!(g.pass(true).0);
+        assert!(!g.waiting());
+        g.need_key();
+        assert!(g.waiting());
     }
 
     #[test]

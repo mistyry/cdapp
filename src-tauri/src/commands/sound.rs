@@ -11,6 +11,8 @@ const EFFECTS: &[(u8, &str)] = &[
     (3, "exit-channel.mp3"),
     (4, "mkf-mute.mp3"),
     (5, "mkf-cancel-mute.mp3"),
+    (6, "key-talk-end.mp3"),
+    (7, "key-talk-start.mp3"),
     (8, "head-mute.mp3"),
     (9, "cancel-head-mute.mp3"),
     (10, "mention.mp3"),

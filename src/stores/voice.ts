@@ -5,6 +5,7 @@ import { api, errorText, type DenoiseMode, type InputDevice } from "../lib/api";
 import { Effect, applyEffectPrefs, playEffect, playJoin } from "./effects";
 import { readAccount, writeAccount } from "../lib/accountState";
 import { channelById } from "./session/state";
+import { hotkeys, onHotkey, onHotkeyHold, onHotkeyReset, onHotkeyStatus, registerHotkeyTarget } from "./hotkey";
 
 export type VoicePeer = {
   id: string; name: string; avatar: string; device: string;
@@ -124,7 +125,7 @@ const SELF_SPEAK_HOLD_MS = 300;
 const [selfSpeaking, setSelfSpeaking] = createSignal(false);
 let selfSpeakTimer: ReturnType<typeof setTimeout> | undefined;
 function onSelfLevel(level: number) {
-  if (level < SELF_SPEAK_LEVEL || mic.muted || output.deafened) return;
+  if (level < SELF_SPEAK_LEVEL || mic.muted || output.deafened || (inputMode() === "ptt" && !pttHeld())) return;
   setSelfSpeaking(true);
   clearTimeout(selfSpeakTimer);
   selfSpeakTimer = setTimeout(() => setSelfSpeaking(false), SELF_SPEAK_HOLD_MS);
@@ -135,6 +136,82 @@ function clearSelfSpeaking() {
 }
 export const isSpeaking = (id: string) => (id === voice.me?.id ? selfSpeaking() : output.speaking.includes(id));
 export const volumeOf = (id: string) => output.volumes[id] ?? 100;
+
+export type InputMode = "voice" | "ptt";
+export const PTT_ACTION = "voice.ptt";
+export const [inputMode, setInputModeState] = createSignal<InputMode>("voice");
+export const [pttHeld, setPttHeld] = createSignal(false);
+let modeSeq = 0;
+let talkSeq = 0;
+
+function sendTalk(open: boolean) {
+  const my = ++talkSeq;
+  void api.voiceSetTalk(open).then(
+    (applied) => { if (my === talkSeq && !applied && pttHeld()) setPttHeld(false); },
+    () => {},
+  );
+}
+
+export const pttBound = () => {
+  const e = hotkeys.entries[PTT_ACTION];
+  return !!e && (e.status === "registered" || e.status === "suspended");
+};
+
+const PTT_CHECK_MS = 1000;
+let pttTimer: ReturnType<typeof setInterval> | undefined;
+export async function checkPtt() {
+  if (!pttHeld()) return;
+  const held = await api.hotkeyHeld(PTT_ACTION).catch(() => false);
+  if (!held) pttUp();
+}
+
+export function pttDown() {
+  const skip = inputMode() !== "ptt" ? "非按键说话模式" : pttHeld() ? null
+    : voice.phase !== "connected" || !voice.generation ? `语音${voice.phase}`
+    : mic.muted ? "麦克风已关" : output.deafened ? "耳机已关" : null;
+  if (skip) void api.clientLog("info", `按键说话按下被忽略：${skip}`).catch(() => {});
+  if (inputMode() !== "ptt" || pttHeld()) return;
+  if (voice.phase !== "connected" || !voice.generation) return;
+  if (mic.muted || output.deafened) return;
+  setPttHeld(true);
+  playEffect(Effect.PTT_START);
+  sendTalk(true);
+  clearInterval(pttTimer);
+  pttTimer = setInterval(() => void checkPtt(), PTT_CHECK_MS);
+}
+
+export function pttUp() {
+  clearInterval(pttTimer);
+  pttTimer = undefined;
+  if (!pttHeld()) return;
+  setPttHeld(false);
+  clearSelfSpeaking();
+  setMic("level", 0);
+  sendTalk(false);
+  if (voiceActive()) playEffect(Effect.PTT_END);
+}
+
+export async function setInputMode(mode: InputMode) {
+  if (mode === inputMode()) return;
+  pttUp();
+  const my = ++modeSeq;
+  const prev = inputMode();
+  setInputModeState(mode);
+  clearSelfSpeaking();
+  try {
+    await api.voiceSetInputMode(mode === "ptt");
+  } catch (e) {
+    if (my !== modeSeq) return;
+    setInputModeState(prev);
+    setMic("message", errorText(e));
+  }
+}
+
+onHotkeyHold(PTT_ACTION, (_, down) => (down ? pttDown() : pttUp()));
+onHotkeyReset(pttUp);
+onHotkeyStatus(() => {
+  if (hotkeys.entries[PTT_ACTION]?.status !== "registered") pttUp();
+});
 
 let seq = Date.now();
 let early: VoicePayload[] = [];
@@ -219,6 +296,7 @@ export async function joinVoice(channelId: string, password: string | null = nul
 }
 
 export async function leaveVoice() {
+  pttUp();
   const my = ++seq;
   setCanGoLive(false);
   joining = false;
@@ -261,6 +339,7 @@ export function rejoinVoice() {
 }
 
 export function voiceNetworkBack() {
+  void checkPtt();
   if ((voice.phase === "reconnecting" || voice.phase === "connected") && voice.generation) api.voiceWake().catch(() => {});
 }
 
@@ -288,6 +367,7 @@ export function dismissVoice() {
 }
 
 export function resetVoice() {
+  pttUp();
   seq++;
   setCanGoLive(false);
   joining = false;
@@ -332,6 +412,7 @@ export function micHint(): string | null {
 
 export async function setMuted(muted: boolean) {
   switchesTouched = true;
+  if (muted) pttUp();
   const generation = voice.generation;
   if (!voiceActive() || !generation || joining) {
     if (joining) wanted = muted;
@@ -353,9 +434,12 @@ export async function setMuted(muted: boolean) {
 }
 
 export const toggleMic = () => setMuted(micFailed() ? false : !mic.muted);
+onHotkey("mic.toggle", () => void toggleMic());
+registerHotkeyTarget({ id: "mic.toggle", name: "开关麦克风", group: "语音" });
 
 export async function setDeafened(deafened: boolean) {
   switchesTouched = true;
+  if (deafened) pttUp();
   const generation = voice.generation;
   if (!voiceActive() || !generation || joining) {
     if (joining) wantedDeaf = deafened;
@@ -385,6 +469,9 @@ export async function setDeafened(deafened: boolean) {
 }
 
 export const toggleDeafen = () => setDeafened(!output.deafened);
+onHotkey("headset.toggle", () => void (!output.busy && toggleDeafen()));
+registerHotkeyTarget({ id: "headset.toggle", name: "开关耳机", group: "语音" });
+registerHotkeyTarget({ id: PTT_ACTION, name: "按键说话", group: "语音" });
 
 let volumeOwner = "";
 export function parseVolumes(v: unknown): Record<string, number> {
@@ -461,10 +548,13 @@ export async function setPeerVolume(id: string, percent: number) {
 
 export const clampVolume = (percent: number) => Math.max(0, Math.min(200, Math.round(Number.isFinite(percent) ? percent : 100)));
 
-export const shareVolumeOf = (id: string) => output.shares[id] ?? 100;
+export const SHARE_VOLUME_MAX = 100;
+export const clampShareVolume = (percent: number) => Math.min(SHARE_VOLUME_MAX, clampVolume(percent));
+
+export const shareVolumeOf = (id: string) => clampShareVolume(output.shares[id] ?? 100);
 
 export function storeShareVolume(id: string, percent: number) {
-  const v = clampVolume(percent);
+  const v = clampShareVolume(percent);
   setOutput("shares", id, v);
   if (volumeOwner) writeAccount(volumeOwner, "shareVolumes", parseVolumes({ ...output.shares }));
   return v;
@@ -547,10 +637,12 @@ export function watchDevices() {
 export async function loadAudioPrefs() {
   void watchDenoiseFallback().catch(() => {});
   void watchDevices().catch(() => {});
-  const my = [masterSeq, gainSeq, inSeq, outSeq, denoiseSeq];
+  const my = [masterSeq, gainSeq, inSeq, outSeq, denoiseSeq, modeSeq];
   try {
     const p = await api.audioPrefs();
     if (!p) return;
+    if (my[5] === modeSeq) setInputModeState(p.pushToTalk === true ? "ptt" : "voice");
+    if (!pttHeld()) sendTalk(false);
     if (my[0] === masterSeq) { masterOk = clampVolume(p.master); setOutput("master", masterOk); }
     if (my[1] === gainSeq) { gainOk = clampVolume(p.gain); setOutput("gain", gainOk); }
     if (my[2] === inSeq) { inOk = p.input; setInputs("selected", p.input); }
@@ -580,6 +672,7 @@ export function onVoiceEvent(p: VoicePayload) {
   const ev = p.event;
   switch (ev.type) {
     case "state":
+      if (ev.phase !== "connected") pttUp();
       if (ev.phase === "disconnected") {
         setMic(MIC_IDLE);
         setOutput(OUT_IDLE);
@@ -630,12 +723,14 @@ export function onVoiceEvent(p: VoicePayload) {
       setOutput("speaking", (s) => s.filter((x) => x !== ev.id));
       return;
     case "output":
+      if (ev.deafened) pttUp();
       setOutput({ deafened: ev.deafened, active: ev.active, device: ev.device ?? null, message: ev.message ?? null, ...(ev.deafened ? { speaking: [] } : {}) });
       return;
     case "speaking":
       setOutput("speaking", output.deafened ? [] : ev.ids);
       return;
     case "mic":
+      if (ev.muted || ev.status !== "active") pttUp();
       if (ev.status !== "active" || ev.muted) clearSelfSpeaking();
       setMic({ status: ev.status, muted: ev.muted, device: ev.device ?? null, message: ev.message ?? null, ...(ev.status === "active" ? {} : { level: 0 }) });
       return;

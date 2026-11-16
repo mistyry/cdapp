@@ -13,9 +13,37 @@ pub(super) struct Play<'a> {
     pub(super) device: Option<String>,
     pub(super) live: bool,
     pub(super) headset: bool,
+    pub(super) headset_ops: mpsc::UnboundedSender<bool>,
     pub(super) throttle: Throttle,
     pub(super) since: Option<Instant>,
     pub(super) failed_at: Option<Instant>,
+}
+
+pub(super) fn serial<T, F, Fut>(mut f: F) -> mpsc::UnboundedSender<T>
+where
+    T: Send + 'static,
+    F: FnMut(T) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let (tx, mut rx) = mpsc::unbounded_channel::<T>();
+    tauri::async_runtime::spawn(async move {
+        while let Some(v) = rx.recv().await {
+            f(v).await;
+        }
+    });
+    tx
+}
+
+pub(super) fn headset_queue(signal: Signal) -> mpsc::UnboundedSender<bool> {
+    serial(move |on: bool| {
+        let signal = signal.clone();
+        async move {
+            let method = if on { "pauseHeadset" } else { "resumeHeadset" };
+            if let Err(e) = signal.request(method, json!({})).await {
+                log::warn!("{method} 失败：{e}");
+            }
+        }
+    })
 }
 
 pub(super) fn headset_change(sent: &mut bool, live: bool, want: bool) -> Option<bool> {
@@ -96,13 +124,7 @@ impl Play<'_> {
     }
 
     pub(super) fn signal_headset(&self, on: bool) {
-        let signal = self.signal.clone();
-        tauri::async_runtime::spawn(async move {
-            let method = if on { "pauseHeadset" } else { "resumeHeadset" };
-            if let Err(e) = signal.request(method, json!({})).await {
-                log::warn!("{method} 失败：{e}");
-            }
-        });
+        let _ = self.headset_ops.send(on);
     }
 
     pub(super) fn sync_headset(&mut self) {
@@ -141,6 +163,29 @@ pub(super) fn new_mixer(prefs: &Prefs) -> Arc<Mutex<Mixer>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn headset_requests_go_out_in_order() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, mut done_rx) = mpsc::unbounded_channel();
+        let s = seen.clone();
+        let tx = serial(move |i: u64| {
+            let s = s.clone();
+            let done = done_tx.clone();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20 - i * 2)).await;
+                s.lock().unwrap().push(i);
+                let _ = done.send(());
+            }
+        });
+        for i in 0..10 {
+            tx.send(i).unwrap();
+        }
+        for _ in 0..10 {
+            done_rx.recv().await.unwrap();
+        }
+        assert_eq!(*seen.lock().unwrap(), (0..10).collect::<Vec<_>>());
+    }
 
     #[test]
     fn headset_toggled_before_connect_is_sent_once_connected() {

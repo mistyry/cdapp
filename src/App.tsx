@@ -14,7 +14,8 @@ import ScreenView from "./components/layout/ScreenView";
 import { watch, watching } from "./stores/watch";
 import ConnectionBar from "./components/common/ConnectionBar";
 import { TipLayer } from "./components/common/Tip";
-import { loadAudioPrefs } from "./stores/voice";
+import { checkPtt, loadAudioPrefs } from "./stores/voice";
+import { installHotkeyGuard, loadHotkeys } from "./stores/hotkey";
 import { loadStorage, storage } from "./stores/storage";
 import StorageProblem from "./components/common/StorageProblem";
 import { dragRegion, titleInset, watchWindow } from "./stores/window";
@@ -30,21 +31,26 @@ export default function App() {
     void loadStorage().then((info) => {
       if (info?.status !== "ready") return;
       void loadAudioPrefs();
+      void loadHotkeys();
       void syncSounds();
       void boot();
     });
   });
   const unwatch = watchWindow();
   onCleanup(() => void unwatch.then((f) => f(), () => {}));
+  onCleanup(installHotkeyGuard());
   const back = (e?: Event) => {
+    void checkPtt();
     if (e?.type === "visibilitychange") diag(`窗口${document.hidden ? "隐藏" : "可见"}`);
     readCurrent();
     if (session.phase === "ready" && ui.view && session.access[ui.view]) void refreshAccess(ui.view);
   };
   window.addEventListener("focus", back);
+  window.addEventListener("blur", back);
   document.addEventListener("visibilitychange", back);
   onCleanup(() => {
     window.removeEventListener("focus", back);
+    window.removeEventListener("blur", back);
     document.removeEventListener("visibilitychange", back);
   });
   createEffect(on(() => ui.settings, (v) => !v && readCurrent(), { defer: true }));

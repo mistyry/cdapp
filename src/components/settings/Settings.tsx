@@ -1,18 +1,20 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { HardDrive, LogOut, Mic, User, X } from "lucide-solid";
+import { HardDrive, Keyboard, LogOut, Mic, User, X } from "lucide-solid";
 import { logout, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
 import Avatar from "../common/Avatar";
 import { effects, setEffectVolume } from "../../stores/effects";
 import StorageSettings from "./StorageSettings";
+import HotkeySettings from "./HotkeySettings";
 import { Note, Row, Section, Select, Slider, Switch } from "./parts";
 import type { DenoiseMode } from "../../lib/api";
 
-type Page = "account" | "voice" | "storage";
+type Page = "account" | "voice" | "hotkey" | "storage";
 const PAGES: { id: Page; name: string; group: string; icon: () => JSX.Element }[] = [
   { id: "account", name: "账号设置", group: "个人设置", icon: () => <User size={18} /> },
   { id: "voice", name: "语音设置", group: "个人设置", icon: () => <Mic size={18} /> },
+  { id: "hotkey", name: "快捷键", group: "应用设置", icon: () => <Keyboard size={18} /> },
   { id: "storage", name: "数据存储", group: "应用设置", icon: () => <HardDrive size={18} /> },
 ];
 
@@ -88,6 +90,7 @@ export default function Settings() {
           </header>
           <Show when={ui.settings === "account"}><AccountSettings onLogout={() => setConfirming(true)} /></Show>
           <Show when={ui.settings === "voice"}><VoiceSettings /></Show>
+          <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>
           <Show when={ui.settings === "storage"}><StorageSettings /></Show>
         </div>
       </main>

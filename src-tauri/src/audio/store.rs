@@ -10,6 +10,7 @@ use super::mixer::MAX_VOLUME;
 const FILE: &str = "audio.json";
 pub const DEFAULT_EFFECT_VOLUME: u16 = 30;
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioPrefs {
@@ -23,6 +24,7 @@ pub struct AudioPrefs {
     pub deafened: bool,
     pub denoise: bool,
     pub denoise_mode: super::denoise::Mode,
+    pub push_to_talk: bool,
 }
 
 impl Default for AudioPrefs {
@@ -38,6 +40,7 @@ impl Default for AudioPrefs {
             deafened: false,
             denoise: false,
             denoise_mode: super::denoise::Mode::Kook,
+            push_to_talk: false,
         }
     }
 }
@@ -111,6 +114,9 @@ mod tests {
         assert_eq!(p.output.as_deref(), Some("o"));
         assert_eq!(p.gain, MAX_GAIN);
         assert_eq!(p.master, 50);
+        assert!(!p.push_to_talk);
+        assert!(AudioPrefs::parse(br#"{"pushToTalk":true}"#).push_to_talk);
+        assert!(!AudioPrefs::parse(br#"{"pushToTalk":"x"}"#).push_to_talk);
     }
 
     #[test]
@@ -128,6 +134,7 @@ mod tests {
             deafened: false,
             denoise: true,
             denoise_mode: crate::audio::denoise::Mode::Rnnoise,
+            push_to_talk: true,
         };
         crate::storage::write_raw(&path, &serde_json::to_vec(&p).unwrap(), false).unwrap();
         assert_eq!(AudioPrefs::parse(&fs::read(&path).unwrap()), p);

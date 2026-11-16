@@ -135,8 +135,9 @@
 
 .voice-box { margin: 0 12px 12px; padding: 12px 16px 8px; border: 1px solid var(--c-line); border-radius: 16px; }
 .voice-box .voice-ctrls { display: flex; align-items: center; justify-content: space-between; }
-.voice-box .mode { padding: 0 8px; font-size: 14px; line-height: 28px; color: var(--c-text-2); border-radius: 8px; }
+.voice-box .mode { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; font-size: 14px; line-height: 28px; color: var(--c-text-2); border-radius: 8px; }
 .voice-box .mode:hover:not(:disabled) { background: var(--c-hover); }
+.voice-box .mode.held { color: var(--c-brand-text); }
 .voice-box .ctrls { display: flex; gap: 2px; }
 .voice-box .icon-btn { color: var(--c-text-2); }
 .voice-box button:disabled { opacity: .4; cursor: not-allowed; }
@@ -246,6 +247,9 @@
 .screen-overlay { position: fixed; inset: 0; z-index: 30; background: #000; }
 .app.titled .screen-overlay { top: 36px; }
 .screen-view.expanded { height: 100%; border-radius: 0; }
+.screen-view.expanded.awake .screen-bar, .screen-view.expanded.awake .screen-back { opacity: 1; }
+.screen-view.expanded.idle .screen-bar, .screen-view.expanded.idle .screen-back { opacity: 0; transition: opacity .4s; }
+.screen-view.expanded.idle, .screen-view.expanded.idle * { cursor: none; }
 :root[data-pip], :root[data-pip] body, :root[data-pip] #root { height: 100%; margin: 0; background: #000; overflow: hidden; }
 .pip { position: relative; width: 100%; height: 100%; background: #000; }
 .pip .screen-canvas { position: absolute; inset: 0; }
@@ -606,6 +610,16 @@ button.quote:hover { background: var(--c-fill); }
 .st-btn { height: 30px; padding: 0 14px; font-size: 13px; border-radius: 8px; background: var(--c-fill); white-space: nowrap; transition: background-color 0.12s; }
 .st-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--c-text) 12%, transparent); }
 .st-btn:disabled { opacity: 0.45; cursor: default; }
+.st-hotkey { position: relative; width: 260px; }
+.st-hotkey-key { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 34px 0 10px; font-size: 13px; text-align: left; border-radius: 8px; border: 1px solid var(--c-line); background: var(--c-float); transition: border-color 0.12s, background-color 0.12s; }
+.st-hotkey-key > svg { color: var(--c-text-3); }
+.st-hotkey-key > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-hotkey-key:hover { border-color: var(--c-text-3); }
+.st-hotkey-key.empty > span { color: var(--c-text-3); }
+.st-hotkey-key.warn { border-color: var(--c-danger); }
+.st-hotkey-key.active, .st-hotkey-key.active:hover { border-color: var(--c-brand); background: color-mix(in srgb, var(--c-brand) 10%, var(--c-float)); }
+.st-hotkey-key.active > svg, .st-hotkey-key.active > span { color: var(--c-brand-text); }
+.st-hotkey-clear { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; border-radius: 6px; }
 .st-select { position: relative; width: 260px; }
 .st-switch { position: relative; width: 36px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: var(--c-line); cursor: pointer; transition: background .15s; }
 .st-switch.on { background: var(--c-brand); }

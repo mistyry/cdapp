@@ -89,6 +89,7 @@ impl MicRun<'_> {
                         p.gain,
                         p.denoise,
                         self.uplink.clone(),
+                        p.talk,
                         self.epoch,
                         self.events.clone(),
                     ));

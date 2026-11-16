@@ -1,7 +1,9 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
@@ -16,8 +18,7 @@ use super::dsp::Resampler;
 
 const MAX_SECONDS: u32 = 10;
 const MAX_PLAYING: usize = 4;
-
-static PLAYING: AtomicUsize = AtomicUsize::new(0);
+const STOP_POLL: Duration = Duration::from_millis(20);
 
 /// # Errors
 ///
@@ -74,22 +75,60 @@ pub fn decode(path: &Path) -> Result<(Vec<f32>, u32), String> {
     Ok((out, rate))
 }
 
+struct Voices {
+    next: u64,
+    live: VecDeque<(u64, Arc<AtomicBool>)>,
+}
+
+impl Voices {
+    const fn new() -> Self {
+        Self {
+            next: 0,
+            live: VecDeque::new(),
+        }
+    }
+
+    fn admit(&mut self, max: usize) -> (u64, Arc<AtomicBool>) {
+        while self.live.len() >= max.max(1) {
+            if let Some((_, stop)) = self.live.pop_front() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+        self.next += 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.live.push_back((self.next, stop.clone()));
+        (self.next, stop)
+    }
+
+    fn release(&mut self, id: u64) {
+        self.live.retain(|x| x.0 != id);
+    }
+}
+
+static VOICES: Mutex<Voices> = Mutex::new(Voices::new());
+
+fn voices() -> std::sync::MutexGuard<'static, Voices> {
+    VOICES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub fn play(path: &Path, device: Option<String>, volume: f32) {
-    if volume <= 0.0 || PLAYING.load(Ordering::SeqCst) >= MAX_PLAYING {
+    if volume <= 0.0 {
         return;
     }
     let path = path.to_path_buf();
-    PLAYING.fetch_add(1, Ordering::SeqCst);
+    let (id, stop) = voices().admit(MAX_PLAYING);
     let spawned = std::thread::Builder::new()
         .name("effect-out".into())
         .spawn(move || {
-            if let Err(e) = run(&path, device.as_deref(), volume) {
+            if let Err(e) = run(&path, device.as_deref(), volume, &stop) {
                 log::info!("提示音播放失败 {}：{e}", path.display());
             }
-            PLAYING.fetch_sub(1, Ordering::SeqCst);
+            voices().release(id);
         });
     if spawned.is_err() {
-        PLAYING.fetch_sub(1, Ordering::SeqCst);
+        voices().release(id);
     }
 }
 
@@ -100,8 +139,11 @@ fn find_device(id: Option<&str>) -> Option<cpal::Device> {
         .or_else(|| host.default_output_device())
 }
 
-fn run(path: &Path, device: Option<&str>, volume: f32) -> Result<(), String> {
+fn run(path: &Path, device: Option<&str>, volume: f32, stop: &AtomicBool) -> Result<(), String> {
     let (samples, rate) = decode(path)?;
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let device = find_device(device).ok_or_else(|| "没有输出设备".to_owned())?;
     let cfg = device.default_output_config().map_err(|e| e.to_string())?;
     let config: StreamConfig = cfg.config();
@@ -143,7 +185,14 @@ fn run(path: &Path, device: Option<&str>, volume: f32) -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    std::thread::sleep(Duration::from_millis(millis + 200));
+    let end = Instant::now() + Duration::from_millis(millis + 200);
+    while !stop.load(Ordering::SeqCst) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(STOP_POLL));
+    }
     drop(stream);
     Ok(())
 }
@@ -151,6 +200,28 @@ fn run(path: &Path, device: Option<&str>, volume: f32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_effect_evicts_oldest_when_full() {
+        let mut v = Voices::new();
+        let a: Vec<_> = (0..4).map(|_| v.admit(4)).collect();
+        assert!(a.iter().all(|x| !x.1.load(Ordering::SeqCst)));
+        let (e, e_stop) = v.admit(4);
+        assert!(a[0].1.load(Ordering::SeqCst));
+        assert!(a[1..].iter().all(|x| !x.1.load(Ordering::SeqCst)));
+        assert!(!e_stop.load(Ordering::SeqCst));
+        assert_eq!(v.live.len(), 4);
+        v.release(a[0].0);
+        assert_eq!(v.live.len(), 4);
+        v.release(e);
+        assert_eq!(v.live.len(), 3);
+        for _ in 0..10 {
+            let (id, s) = v.admit(4);
+            assert!(!s.load(Ordering::SeqCst));
+            assert!(v.live.iter().any(|x| x.0 == id));
+        }
+        assert_eq!(v.live.len(), 4);
+    }
 
     #[test]
     fn decode_wav() {

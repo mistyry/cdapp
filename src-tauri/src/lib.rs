@@ -3,6 +3,8 @@ mod commands;
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod devshot;
 pub mod error;
+#[cfg(desktop)]
+mod hotkey;
 pub mod kook;
 #[cfg(windows)]
 mod pipsize;
@@ -86,11 +88,19 @@ fn prevent_default<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// 应用初始化失败时触发。
 #[allow(clippy::too_many_lines)]
 pub fn run() {
-    kook::emoji_cache::protocol(tauri::Builder::default())
+    let builder = kook::emoji_cache::protocol(tauri::Builder::default())
         .plugin(log_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(prevent_default())
+        .plugin(prevent_default());
+    #[cfg(desktop)]
+    let builder = builder.on_page_load(|webview, payload| {
+        if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+            use tauri::Manager;
+            hotkey::on_page_load(webview.app_handle());
+        }
+    });
+    builder
         .setup(|app| {
             use tauri::Manager;
             if let Some(dir) = data_dir_arg() {
@@ -125,6 +135,23 @@ pub fn run() {
                 #[cfg(windows)]
                 winfocus::init(&window);
                 window_state::init(&window);
+            }
+            #[cfg(desktop)]
+            {
+                let mut handlers = hotkey::Handlers::default();
+                for action in hotkey::FORWARDED {
+                    handlers.on(action, hotkey::forward);
+                }
+                for action in hotkey::HELD {
+                    handlers.on(action, |app, action, down| {
+                        log::info!("按键说话快捷键{}", if down { "按下" } else { "松开" });
+                        if !down {
+                            commands::close_talk(app);
+                        }
+                        hotkey::forward_held(app, action, down);
+                    });
+                }
+                hotkey::init(app.handle(), handlers);
             }
             Ok(())
         })
@@ -240,11 +267,25 @@ pub fn run() {
             commands::voice_set_denoise,
             commands::audio_prefs,
             commands::set_voice_switches,
+            commands::voice_set_input_mode,
+            commands::voice_set_talk,
+            #[cfg(desktop)]
+            commands::hotkey_list,
+            #[cfg(desktop)]
+            commands::hotkey_bind,
+            #[cfg(desktop)]
+            commands::hotkey_reload,
+            #[cfg(desktop)]
+            commands::hotkey_suspend,
+            #[cfg(desktop)]
+            commands::hotkey_held,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                #[cfg(desktop)]
+                hotkey::shutdown(app);
                 tauri::async_runtime::block_on(commands::stop_share(app));
             }
         });

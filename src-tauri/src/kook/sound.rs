@@ -20,6 +20,8 @@ pub const SYSTEM: &[&str] = &[
     "exit-channel.mp3",
     "mkf-mute.mp3",
     "mkf-cancel-mute.mp3",
+    "key-talk-end.mp3",
+    "key-talk-start.mp3",
     "head-mute.mp3",
     "cancel-head-mute.mp3",
     "mention.mp3",

@@ -90,12 +90,24 @@ test("屏幕共享音量按账号保存并在登录后恢复", async () => {
   await loadPeerVolumes("me");
   expect(shareVolumeOf("u8")).toBe(30);
   expect(shareVolumeOf("u9")).toBe(100);
-  expect(storeShareVolume("u9", 300)).toBe(200);
+  expect(storeShareVolume("u9", 300)).toBe(100);
+  expect(storeShareVolume("u9", 60)).toBe(60);
   await flush();
   const w = calls.filter((c) => c.cmd === "set_account_state" && c.args.key === "shareVolumes").pop()!;
-  expect(w.args.value).toEqual({ u8: 30, u9: 200 });
+  expect(w.args.value).toEqual({ u8: 30, u9: 60 });
   resetVoice();
   expect(shareVolumeOf("u8")).toBe(100);
+});
+
+test("已保存的屏幕共享音量超过上限时夹回 100", async () => {
+  const { shareVolumeOf, clampShareVolume } = await import("../voice");
+  forgetAccountCache();
+  stored = { shareVolumes: { u8: 180 } };
+  await loadPeerVolumes("me");
+  expect(shareVolumeOf("u8")).toBe(100);
+  expect(clampShareVolume(-5)).toBe(0);
+  expect(clampShareVolume(Number.NaN)).toBe(100);
+  resetVoice();
 });
 
 test("屏幕共享静音前音量按分享者保存并在重启后恢复", async () => {
