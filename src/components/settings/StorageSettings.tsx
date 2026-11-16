@@ -1,24 +1,18 @@
 import { Show, createSignal, onMount } from "solid-js";
-import { clearCache, loadStorage, relocate, relocateDefault, storage } from "../../stores/storage";
-import { Note, Row, Section } from "./parts";
-
-const size = (n: number) => {
-  if (n < 1024 * 1024) return `${Math.ceil(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-};
+import { loadStorage, relocate, relocateDefault, storage } from "../../stores/storage";
+import { Note, Section } from "./parts";
 
 export default function StorageSettings() {
-  const [confirm, setConfirm] = createSignal<null | "move" | "reset" | "clear">(null);
+  const [confirm, setConfirm] = createSignal<null | "move" | "reset">(null);
   onMount(() => void loadStorage());
   const go = async () => {
     const kind = confirm();
     setConfirm(null);
     if (kind === "move") await relocate();
     else if (kind === "reset") await relocateDefault();
-    else if (kind === "clear") await clearCache();
   };
-  const titles = { move: "更改数据位置", reset: "恢复默认位置", clear: "清除缓存" };
-  const bodies = { move: "迁移完成后应用将重启。", reset: "迁移完成后应用将重启。", clear: "将删除全部缓存内容。" };
+  const titles = { move: "更改数据位置", reset: "恢复默认位置" };
+  const bodies = { move: "迁移完成后应用将重启。", reset: "迁移完成后应用将重启。" };
   return (
     <>
       <Section
@@ -37,11 +31,6 @@ export default function StorageSettings() {
             <button class="st-btn" disabled={storage.busy} onClick={() => setConfirm("reset")}>恢复默认位置</button>
           </Show>
         </div>
-      </Section>
-      <Section title="缓存">
-        <Row label="已用空间" desc={size(storage.info?.cacheBytes ?? 0)}>
-          <button class="st-btn" disabled={storage.busy || !storage.info?.cacheBytes} onClick={() => setConfirm("clear")}>清除缓存</button>
-        </Row>
       </Section>
       <Show when={confirm()}>
         {(k) => (

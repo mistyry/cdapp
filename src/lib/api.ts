@@ -72,7 +72,6 @@ export type StorageInfo = {
   root: string;
   defaultRoot: string;
   custom: boolean;
-  cacheBytes: number;
 };
 
 export type ShareSdk = { status: "ready"; version: string } | { status: "unavailable"; message: string };
@@ -106,7 +105,6 @@ export const api = {
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   storageRelocate: (path: string) => invoke<void>("storage_relocate", { path }),
   storageSwitch: (path: string | null) => invoke<void>("storage_switch", { path }),
-  storageClearCache: () => invoke<void>("storage_clear_cache"),
   accountState: (user: string) => invoke<Record<string, unknown>>("account_state", { user }),
   setAccountState: (user: string, key: string, value: unknown) => invoke<void>("set_account_state", { user, key, value }),
   restart: () => invoke<void>("restart"),

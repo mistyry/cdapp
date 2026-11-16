@@ -14,7 +14,6 @@ const MARKER: &str = "root.json";
 const LOCK: &str = ".lock";
 const CREDENTIALS: &str = "credentials.json";
 const VERSION: u64 = 1;
-const CACHE_LIMIT: u64 = 512 * 1024 * 1024;
 const ACCOUNT_LIMIT: usize = 256 * 1024;
 const ACCOUNT_KEYS: &[&str] = &[
     "emojiRecent",
@@ -113,7 +112,6 @@ fn open(fixed: &Path, default_root: &Path, legacy: &Path) -> Storage {
             &legacy.join("saying.json"),
             &root.join("cache").join("saying.json"),
         );
-        prune(&root.join("cache"), CACHE_LIMIT);
     }
     Storage {
         fixed: fixed.to_path_buf(),
@@ -283,30 +281,6 @@ pub fn info() -> Info {
     )
 }
 
-#[must_use]
-pub fn cache_size() -> u64 {
-    ready().map_or(0, |s| {
-        files(&s.root.join("cache")).iter().map(|f| f.1).sum()
-    })
-}
-
-/// # Errors
-///
-/// 数据根不可用或删除失败时返回错误。
-pub fn clear_cache() -> AppResult<()> {
-    let s = ready()?;
-    let _g = GATE
-        .write()
-        .map_err(|_| AppError::Other("存储锁失效".into()))?;
-    let dir = s.root.join("cache");
-    match fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    fs::create_dir_all(dir)?;
-    Ok(())
-}
-
 /// # Errors
 ///
 /// 目标无效、不为空或复制校验失败时返回错误，当前位置保持可用。
@@ -460,32 +434,6 @@ fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
     out
 }
 
-fn prune(dir: &Path, limit: u64) {
-    let mut list: Vec<_> = files(dir)
-        .into_iter()
-        .map(|(rel, size)| {
-            let path = dir.join(rel);
-            let time = fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            (time, path, size)
-        })
-        .collect();
-    let mut total: u64 = list.iter().map(|x| x.2).sum();
-    if total <= limit {
-        return;
-    }
-    list.sort_by_key(|x| x.0);
-    for (_, path, size) in list {
-        if total <= limit {
-            break;
-        }
-        if fs::remove_file(&path).is_ok() {
-            total -= size;
-        }
-    }
-}
-
 fn account_file(user: &str) -> AppResult<PathBuf> {
     if user.is_empty() || user.len() > 32 || !user.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(AppError::Other("用户 ID 无效".into()));
@@ -629,18 +577,6 @@ mod tests {
             checked_target(&root, &base.join("new")).unwrap(),
             base.join("new")
         );
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn prune_removes_oldest_first() {
-        let base = temp("prune");
-        fs::write(base.join("old"), [0u8; 10]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(base.join("new"), [0u8; 10]).unwrap();
-        prune(&base, 15);
-        assert!(!base.join("old").exists());
-        assert!(base.join("new").exists());
         fs::remove_dir_all(base).unwrap();
     }
 }

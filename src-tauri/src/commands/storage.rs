@@ -13,14 +13,12 @@ use crate::storage::{self, Info};
 pub struct StorageInfo {
     #[serde(flatten)]
     info: Info,
-    cache_bytes: u64,
 }
 
 #[tauri::command]
 pub async fn storage_info() -> AppResult<StorageInfo> {
     tauri::async_runtime::spawn_blocking(|| StorageInfo {
         info: storage::info(),
-        cache_bytes: storage::cache_size(),
     })
     .await
     .map_err(|e| crate::error::AppError::Other(e.to_string()))
@@ -45,13 +43,6 @@ pub async fn storage_relocate(
 #[tauri::command]
 pub async fn storage_switch(path: Option<PathBuf>) -> AppResult<()> {
     storage::switch(path.as_deref())
-}
-
-#[tauri::command]
-pub async fn storage_clear_cache() -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(storage::clear_cache)
-        .await
-        .map_err(|e| crate::error::AppError::Other(e.to_string()))?
 }
 
 #[tauri::command]

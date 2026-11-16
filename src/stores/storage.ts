@@ -54,5 +54,4 @@ export async function relocateDefault() {
 }
 
 export const useDefault = () => run(() => api.storageSwitch(null), true);
-export const clearCache = () => run(() => api.storageClearCache(), false);
 export const restartApp = () => void api.restart();

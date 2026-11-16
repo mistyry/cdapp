@@ -161,7 +161,6 @@ pub fn run() {
             commands::storage_info,
             commands::storage_relocate,
             commands::storage_switch,
-            commands::storage_clear_cache,
             commands::account_state,
             commands::set_account_state,
             commands::restart,
