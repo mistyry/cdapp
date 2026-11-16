@@ -9,9 +9,12 @@ const hex = (c: number) => (c ? `#${c.toString(16).padStart(6, "0")}` : undefine
 
 function Row(p: { m: MemberDto }) {
   const user = () => ({ id: p.m.id, name: p.m.nickname || p.m.username || "未知用户", avatar: p.m.avatar || undefined, online: p.m.online });
+  const canOpen = () => !p.m.bot && session.me?.id !== p.m.id;
+  const open = () => canOpen() && void openDmWith(p.m.id);
   return (
     <div class={`member ${p.m.online ? "" : "offline"}`} data-tip={`${user().name}#${p.m.identifyNum}`}
-      onDblClick={() => !p.m.bot && session.me?.id !== p.m.id && void openDmWith(p.m.id)}>
+      role={canOpen() ? "button" : undefined} tabIndex={canOpen() ? 0 : undefined} aria-label={canOpen() ? `向 ${user().name} 发私信` : undefined}
+      onDblClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}>
       <Avatar user={user()} size={32} status />
       <div class="info">
         <div class="nm" style={{ color: hex(p.m.color) }}>{user().name}<Show when={p.m.bot}><span class="bot-tag">机器人</span></Show></div>

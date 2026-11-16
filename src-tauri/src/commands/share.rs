@@ -8,19 +8,19 @@ pub enum ShareSdk {
 }
 
 #[tauri::command]
-pub async fn share_sdk_sync() -> ShareSdk {
+pub async fn share_sdk_sync() -> crate::error::AppResult<ShareSdk> {
     #[cfg(windows)]
     {
         let s = crate::share::volc_sdk::sync().await;
         if matches!(s, ShareSdk::Ready { .. }) {
             tauri::async_runtime::spawn(crate::share::agora_sdk::sync());
         }
-        s
+        Ok(s)
     }
     #[cfg(not(windows))]
-    ShareSdk::Unavailable {
+    Ok(ShareSdk::Unavailable {
         message: "当前系统暂不支持屏幕共享".into(),
-    }
+    })
 }
 
 #[cfg(windows)]
@@ -217,20 +217,23 @@ mod win {
         frame_rate: u32,
         share: State<'_, ShareState>,
     ) -> AppResult<()> {
-        let slot = share.0.lock().await;
-        let session = slot
-            .session
-            .as_ref()
-            .filter(|s| s.generation == generation && !s.is_finished())
-            .ok_or_else(|| AppError::Other("屏幕共享已结束".into()))
-            .inspect_err(|e| log::warn!("屏幕共享改档失败：{e}"))?;
-        session
-            .update(Tier {
+        let pending = {
+            let slot = share.0.lock().await;
+            let session = slot
+                .session
+                .as_ref()
+                .filter(|s| s.generation == generation && !s.is_finished())
+                .ok_or_else(|| AppError::Other("屏幕共享已结束".into()))
+                .inspect_err(|e| log::warn!("屏幕共享改档失败：{e}"))?;
+            session.update_request(Tier {
                 resolution,
                 frame_rate,
                 mode: 0,
-            })
+            })?
+        };
+        pending
             .await
+            .map_err(|_| AppError::Other("屏幕共享已结束".into()))?
             .inspect_err(|e| log::warn!("屏幕共享改档失败：{e}"))
     }
 

@@ -66,11 +66,8 @@ fn http_kind(connect: bool, unsent: bool, status: Option<u16>) -> ErrorKind {
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut s = serializer.serialize_struct("AppError", 2)?;
-        s.serialize_field("kind", &self.kind())?;
-        s.serialize_field("message", &self.to_string())?;
-        s.end()
+        let value = serde_json::json!({ "kind": self.kind(), "message": self.to_string() });
+        serializer.serialize_str(&value.to_string())
     }
 }
 
@@ -90,25 +87,25 @@ mod tests {
     }
 
     #[test]
-    fn serializes_kind_and_message() {
-        let v = serde_json::to_value(AppError::Api {
-            code: 40000,
-            message: "x".into(),
-        })
-        .unwrap();
-        assert_eq!(v["kind"], "rejected");
-        assert_eq!(v["message"], "接口返回错误 40000：x");
-        assert_eq!(
-            serde_json::to_value(AppError::NotLoggedIn).unwrap()["kind"],
-            "not_sent"
-        );
-        assert_eq!(
-            serde_json::to_value(AppError::Unauthorized("x".into())).unwrap()["kind"],
-            "unauthorized"
-        );
-        assert_eq!(
-            serde_json::to_value(AppError::RateLimited).unwrap()["kind"],
-            "rate_limited"
-        );
+    fn serializes_as_a_string_with_kind_and_message() {
+        for (error, kind) in [
+            (
+                AppError::Api {
+                    code: 40000,
+                    message: "x\"\n".into(),
+                },
+                "rejected",
+            ),
+            (AppError::NotLoggedIn, "not_sent"),
+            (AppError::Unauthorized("x".into()), "unauthorized"),
+            (AppError::RateLimited, "rate_limited"),
+            (AppError::Format("x".into()), "uncertain"),
+            (AppError::Cancelled, "local"),
+        ] {
+            let encoded = serde_json::to_value(&error).unwrap();
+            let value: serde_json::Value = serde_json::from_str(encoded.as_str().unwrap()).unwrap();
+            assert_eq!(value["kind"], kind);
+            assert_eq!(value["message"], error.to_string());
+        }
     }
 }

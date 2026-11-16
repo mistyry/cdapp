@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use super::api::{Api, str_field};
 use crate::error::{AppError, AppResult};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Stored {
     token: String,
 }
@@ -39,7 +40,7 @@ pub fn load_token() -> AppResult<Option<String>> {
 ///
 /// 目录创建或文件写入失败时返回错误。
 pub fn save_token(token: &str) -> AppResult<()> {
-    let bytes = serde_json::to_vec(&Stored {
+    let bytes = crate::storage::json_bytes(&Stored {
         token: token.to_owned(),
     })?;
     crate::storage::write_raw(&path()?, &bytes, true)?;
@@ -50,11 +51,8 @@ pub fn save_token(token: &str) -> AppResult<()> {
 ///
 /// 文件删除失败时返回错误。
 pub fn clear_token() -> AppResult<()> {
-    match fs::remove_file(path()?) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    crate::storage::remove_raw(&path()?)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +119,13 @@ mod tests {
         save_token("t1").unwrap();
         save_token("t2").unwrap();
         assert_eq!(load_token().unwrap().as_deref(), Some("t2"));
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved["v"], 1);
+        fs::write(dir.join(FILE), br#"{"token":"legacy"}"#).unwrap();
+        assert_eq!(load_token().unwrap().as_deref(), Some("legacy"));
+        fs::write(dir.join(FILE), b"{}").unwrap();
+        assert_eq!(load_token().unwrap(), None);
+        save_token("t2").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -254,7 +254,7 @@
 .pip { position: relative; width: 100%; height: 100%; background: #000; }
 .pip .screen-canvas { position: absolute; inset: 0; }
 .pip-bar {
-  position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; padding: 2px; border-radius: 10px;
+  position: absolute; top: 0; left: 0; right: 0; height: 36px; display: flex; justify-content: flex-end; align-items: center; gap: 4px; padding: 2px 6px;
   background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .15s;
 }
 .pip:hover .pip-bar, .pip-bar:focus-within, .pip.loading .pip-bar { opacity: 1; }
@@ -303,7 +303,7 @@ button.quote:hover { background: var(--c-fill); }
 .quote.gone { cursor: default; font-style: italic; }
 .msg-menu { position: absolute; right: -8px; top: -16px; z-index: 2; display: none; padding: 4px 6px; gap: 4px;
   background: var(--c-float); border-radius: 12px; box-shadow: var(--shadow); }
-.msg-wrap:hover .msg-menu { display: flex; }
+.msg-wrap:hover .msg-menu, .msg-wrap:focus-within .msg-menu { display: flex; }
 .msg-menu .icon-btn { color: var(--c-text-2); }
 .msg-menu.open { display: flex; }
 .msg-pop { position: absolute; right: 0; top: 40px; z-index: 3; display: flex; flex-direction: column; min-width: 120px; padding: 6px;
@@ -654,3 +654,14 @@ button.quote:hover { background: var(--c-fill); }
 .range.dragging .range-knob { transform: scale(1.15); }
 .range-tip { position: absolute; bottom: calc(50% + 12px); transform: translateX(-50%); padding: 3px 8px; font-size: 12px; line-height: 16px; white-space: nowrap; color: #fff; background: rgba(46, 48, 58, 0.9); border-radius: 6px; pointer-events: none; font-variant-numeric: tabular-nums; }
 .range:focus-visible { outline: 2px solid var(--c-brand); outline-offset: 4px; border-radius: 6px; }
+
+dialog.dialog-mask { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; color: inherit; }
+dialog::backdrop { background: transparent; }
+
+.members-empty { visibility: hidden; }
+.login-unofficial { color: var(--c-text-2); font-size: 13px; margin: -8px 0 20px; }
+.st-identity { margin: 0; font-size: 12px; color: var(--c-text-3); }
+
+.channel:focus-visible, .dm:focus-visible, .group:focus-visible, .member:focus-visible, .msg-wrap:focus-visible { outline: 2px solid var(--c-brand); outline-offset: -2px; }
+.msg-edit-tip { display: flex; gap: 12px; }
+.msg-edit-tip button { color: var(--c-brand-text); }

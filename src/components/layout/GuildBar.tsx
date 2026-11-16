@@ -39,7 +39,7 @@ function GuildEntry(p: { id: string }) {
   return (
     <Show when={g()}>
       {(g) => (
-        <div class={`guild-item ${ui.view === p.id ? "active" : ""} ${u().unread ? "unread" : ""}`} data-tip-side="right" data-tip={g().name} aria-label={u().mentions ? `${g().name}，${u().mentions} 条提及` : g().name} aria-current={ui.view === p.id} {...press(() => void selectGuild(p.id))}>
+        <div class={`guild-item ${ui.view === p.id ? "active" : ""} ${u().unread ? "unread" : ""}`} data-tip-side="right" data-tip={g().name} aria-label={g().name} aria-description={u().mentions ? `${u().mentions} 条提及` : undefined} aria-current={ui.view === p.id} {...press(() => void selectGuild(p.id))}>
           <GuildIcon name={g().name} icon={g().icon} />
           <span class="ring" />
           <StatusMark mark={guildMark([p.id])} />
@@ -86,10 +86,10 @@ export default function GuildBar() {
                   const name = () => f().name || "未命名文件夹";
                   const sum = () => f().guildIds.reduce((a, id) => { const u = guildUnread(id); return { unread: a.unread || u.unread, mentions: a.mentions + u.mentions }; }, { unread: false, mentions: 0 });
                   const holds = () => f().guildIds.includes(ui.view);
-                  const label = () => [name(), `${f().guildIds.length} 个服务器`, sum().mentions ? `${sum().mentions} 条提及` : ""].filter(Boolean).join("，");
+                  const description = () => sum().mentions ? `${sum().mentions} 条提及` : `${f().guildIds.length} 个服务器`;
                   return (
                     <div class={`folder ${expanded() ? "open" : ""}`} style={{ "--folder-bg": folderTint(f().color, 0.22) }}>
-                      <div class={`guild-item folder-head ${!expanded() && holds() ? "active" : ""} ${!expanded() && sum().unread ? "unread" : ""}`} data-tip-side="right" data-tip={name()} aria-label={label()} aria-expanded={expanded()} {...press(() => toggle(f().id))}>
+                      <div class={`guild-item folder-head ${!expanded() && holds() ? "active" : ""} ${!expanded() && sum().unread ? "unread" : ""}`} data-tip-side="right" data-tip={name()} aria-label={name()} aria-description={description()} aria-expanded={expanded()} {...press(() => toggle(f().id))}>
                         <Show when={expanded()} fallback={
                           <div class="folder-btn">
                             <For each={f().guildIds.slice(0, 4)}>

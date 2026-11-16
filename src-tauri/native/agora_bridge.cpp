@@ -29,6 +29,7 @@ char g_push_channel[256] = {0};
 uid_t g_push_uid = 0;
 bool g_capturing = false;
 bool g_paused = false;
+bool g_pause_dirty = false;
 track_id_t g_track = 0;
 ScreenCaptureParameters g_cap;
 
@@ -356,6 +357,7 @@ void stop_push() {
     }
     g_capturing = false;
     g_paused = false;
+    g_pause_dirty = false;
     g_track = 0;
     g_pushing = false;
     SecureZeroMemory(g_push_token, sizeof g_push_token);
@@ -633,12 +635,24 @@ extern "C" int32_t agora_pause(int32_t paused, int32_t* sdk_rc) {
     AcquireSRWLockExclusive(&g_lock);
     if (g_engine && g_pushing) {
         rc = SHARE_OK;
-        if ((paused != 0) != g_paused) {
-            g_paused = paused != 0;
-            raw = g_engine->muteLocalVideoStream(g_paused);
-            g_engine->muteLocalAudioStream(g_paused);
-            if (raw != 0) rc = SHARE_ERR_PUBLISH;
-            if (g_own) oemit(SHARE_WEV_PAUSED, g_paused ? 1 : 0);
+        if ((paused != 0) != g_paused || g_pause_dirty) {
+            const bool next = paused != 0;
+            g_pause_dirty = true;
+            raw = g_engine->muteLocalVideoStream(next);
+            if (raw == 0) {
+                raw = g_engine->muteLocalAudioStream(next);
+                if (raw != 0) {
+                    const int rollback = g_engine->muteLocalVideoStream(g_paused);
+                    if (rollback != 0) raw = rollback;
+                }
+            }
+            if (raw != 0) {
+                rc = SHARE_ERR_PUBLISH;
+            } else {
+                g_paused = next;
+                g_pause_dirty = false;
+                if (g_own) oemit(SHARE_WEV_PAUSED, g_paused ? 1 : 0);
+            }
         }
     }
     ReleaseSRWLockExclusive(&g_lock);

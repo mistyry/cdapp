@@ -5,8 +5,8 @@ import { Kind } from "../../lib/content";
 import { ui, setUi, targetKey, type Reply, type Staged, type Target } from "../ui";
 import { canSend, msgKey } from "./access";
 import { plainContent, stamp, toMessage } from "./convert";
-import { dmOf, noteDmMessage } from "./dm";
-import { append, jumpLatest } from "./history";
+import { dmOf, loadDmHistory, noteDmMessage } from "./dm";
+import { append, freshen, genOf, jumpLatest, loadHistory, settleFetched, trackFetch, untrackFetch } from "./history";
 import { setPreview } from "./gateway";
 import { isDmKey, session, setSession, st } from "./state";
 
@@ -232,17 +232,21 @@ export async function verify(channelId: string, localId: string) {
   const gen = st.account;
   patchOutgoing(channelId, localId, { status: "sending", error: undefined });
   try {
-    const list = (await (isDmKey(channelId) ? api.dmMessages(channelId.slice(3)) : api.messages(channelId))).items.map(toMessage);
+    if (session.history[channelId]?.newer) {
+      const lg = genOf(channelId);
+      const log = trackFetch(channelId);
+      try {
+        const page = await api.messages(channelId);
+        if (gen === st.account && lg === genOf(channelId) && session.messages[channelId]) {
+          const fetched = settleFetched(channelId, page.items.map(toMessage), log);
+          setSession("messages", channelId, (l) => freshen(l, fetched));
+        }
+      } finally {
+        untrackFetch(channelId, log);
+      }
+    } else await (isDmKey(channelId) ? loadDmHistory(channelId.slice(3)) : loadHistory(channelId));
     if (gen !== st.account) return;
-    const url = o.file?.url;
-    const hit = list.find((m) => m.author === me.id && m.createAt >= o.createAt - 60_000
-      && (url ? (m.type === Kind.IMAGE ? m.content === url : m.type === Kind.CARD && cardFileSrcs(m.content).includes(url)) : m.content === o.text));
-    if (hit) {
-      append(channelId, hit);
-      patchOutgoing(channelId, localId, null);
-    } else {
-      patchOutgoing(channelId, localId, { status: "failed", error: isDmKey(channelId) ? "未在私信中找到该消息，可重新发送" : "未在频道中找到该消息，可重新发送" });
-    }
+    patchOutgoing(channelId, localId, { status: "uncertain", error: "无法确认发送结果" });
   } catch (e) {
     if (gen === st.account) patchOutgoing(channelId, localId, { status: "uncertain", error: errorText(e) });
   }
@@ -251,8 +255,9 @@ export async function verify(channelId: string, localId: string) {
 export function discard(channelId: string, localId: string, restore: boolean) {
   const o = findOutgoing(channelId, localId);
   if (!o || o.status === "sending" || o.status === "uploading") return;
-  patchOutgoing(channelId, localId, null);
   const key = isDmKey(channelId) ? channelId : `channel:${channelId}`;
+  if (restore && !o.file && ui.drafts[key]) return;
+  patchOutgoing(channelId, localId, null);
   if (o.file) {
     if (restore && fileBodies.has(localId)) setUi("staged", key, (l) => [...(l ?? []), { id: localId, channelId, name: o.file!.name, size: o.file!.size, image: o.file!.image }]);
     else fileBodies.delete(localId);

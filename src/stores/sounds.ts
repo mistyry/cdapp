@@ -1,9 +1,24 @@
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Channel } from "@tauri-apps/api/core";
-import { api } from "../lib/api";
+import { api, errorText } from "../lib/api";
 
 export const [shareSdkReady, setShareSdkReady] = createSignal(false);
+export const [shareSdkState, setShareSdkState] = createStore({ phase: "idle" as "idle" | "loading" | "ready" | "failed", message: null as string | null });
+let sdkSync: Promise<void> | null = null;
+
+export function retryShareSdk(): Promise<void> {
+  if (sdkSync) return sdkSync;
+  setShareSdkState({ phase: "loading", message: null });
+  sdkSync = api.shareSdkSync().then((s) => {
+    setShareSdkReady(s.status === "ready");
+    setShareSdkState({ phase: s.status === "ready" ? "ready" : "failed", message: s.status === "ready" ? null : s.message });
+  }).catch((e) => {
+    setShareSdkReady(false);
+    setShareSdkState({ phase: "failed", message: errorText(e) });
+  }).finally(() => { sdkSync = null; });
+  return sdkSync;
+}
 
 export const [sounds, setSounds] = createStore({
   stage: "idle" as "idle" | "checking" | "downloading" | "done",
@@ -16,7 +31,7 @@ export async function syncSounds() {
   setSounds({ stage: "checking", done: 0, total: 0 });
   const progress = new Channel<{ done: number; total: number }>();
   progress.onmessage = (p) => setSounds({ stage: p.total > 0 && p.done < p.total ? "downloading" : "checking", done: p.done, total: p.total });
-  void api.shareSdkSync().then((s) => setShareSdkReady(s.status === "ready"), () => {});
+  void retryShareSdk();
   await Promise.all([api.soundSync(progress).catch(() => {}), api.denoiseSync().catch(() => {})]);
   setSounds("stage", "done");
 }

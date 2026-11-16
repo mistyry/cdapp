@@ -1,6 +1,7 @@
 import { Show, createSignal, onMount } from "solid-js";
 import { loadStorage, relocate, relocateDefault, storage } from "../../stores/storage";
 import { Note, Section } from "./parts";
+import Modal from "../common/Modal";
 
 export default function StorageSettings() {
   const [confirm, setConfirm] = createSignal<null | "move" | "reset">(null);
@@ -34,16 +35,16 @@ export default function StorageSettings() {
       </Section>
       <Show when={confirm()}>
         {(k) => (
-          <div class="dialog-mask" onClick={(e) => e.target === e.currentTarget && setConfirm(null)} onKeyDown={(e) => e.key === "Escape" && setConfirm(null)}>
-            <div class="dialog" role="alertdialog" aria-labelledby="storage-title">
+          <Modal alert labelledby="storage-title" onClose={() => setConfirm(null)} dismissOutside>
+            <div class="dialog">
               <h3 id="storage-title">{titles[k()]}</h3>
               <p>{bodies[k()]}</p>
               <div class="dialog-actions">
                 <button class="dialog-cancel" onClick={() => setConfirm(null)}>取消</button>
-                <button class="dialog-danger" ref={(el) => queueMicrotask(() => el.focus())} onClick={() => void go()}>继续</button>
+                <button class="dialog-danger" onClick={() => void go()}>继续</button>
               </div>
             </div>
-          </div>
+          </Modal>
         )}
       </Show>
     </>

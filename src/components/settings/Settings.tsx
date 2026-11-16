@@ -4,6 +4,7 @@ import { logout, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
 import Avatar from "../common/Avatar";
+import Modal from "../common/Modal";
 import { effects, setEffectVolume } from "../../stores/effects";
 import StorageSettings from "./StorageSettings";
 import HotkeySettings from "./HotkeySettings";
@@ -23,17 +24,19 @@ export default function Settings() {
   const [busy, setBusy] = createSignal(false);
   const close = () => setUi("settings", null);
   const title = () => PAGES.find((x) => x.id === ui.settings)?.name ?? "";
-
+  let panel!: HTMLDivElement;
+  const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  onMount(() => document.getElementById(`st-tab-${ui.settings}`)?.focus());
+  onCleanup(() => { if (back?.isConnected) back.focus(); });
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
-    if (document.querySelector(".dialog-mask")) {
-      if (confirming() && !busy()) setConfirming(false);
-      return;
-    }
-    close();
+    if (e.defaultPrevented || (e.target instanceof Element && e.target.closest("dialog[open]"))) return;
+    if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    if (e.key !== "Tab") return;
+    const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled):not([tabindex=\"-1\"]), input:not(:disabled), select:not(:disabled), [role=slider]")].filter((el) => el.checkVisibility());
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
   };
-  onMount(() => window.addEventListener("keydown", onKey));
-  onCleanup(() => window.removeEventListener("keydown", onKey));
 
   const navKey = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -50,7 +53,7 @@ export default function Settings() {
   };
 
   return (
-    <div class="settings">
+    <div ref={panel} class="settings" role="dialog" aria-modal="true" aria-label="设置" onKeyDown={onKey}>
       <nav class="st-nav" aria-label="设置">
         <div class="st-nav-inner" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>
           <For each={PAGES}>
@@ -88,6 +91,7 @@ export default function Settings() {
               <kbd>Esc</kbd>
             </button>
           </header>
+          <p class="st-identity">cdapp 非官方 KOOK 客户端</p>
           <Show when={ui.settings === "account"}><AccountSettings onLogout={() => setConfirming(true)} /></Show>
           <Show when={ui.settings === "voice"}><VoiceSettings /></Show>
           <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>
@@ -96,16 +100,16 @@ export default function Settings() {
       </main>
 
       <Show when={confirming()}>
-        <div class="dialog-mask" onClick={(e) => e.target === e.currentTarget && !busy() && setConfirming(false)}>
-          <div class="dialog" role="alertdialog" aria-labelledby="logout-title">
+        <Modal alert labelledby="logout-title" onClose={() => !busy() && setConfirming(false)} dismissOutside>
+          <div class="dialog">
             <h3 id="logout-title">退出登录</h3>
-            <p>你确认要退出登录吗？</p>
+            <p>确认退出当前账号？</p>
             <div class="dialog-actions">
               <button class="dialog-cancel" disabled={busy()} onClick={() => setConfirming(false)}>取消</button>
-              <button class="dialog-danger" disabled={busy()} ref={(el) => queueMicrotask(() => el.focus())} onClick={doLogout}>退出登录</button>
+              <button class="dialog-danger" disabled={busy()} onClick={doLogout}>退出登录</button>
             </div>
           </div>
-        </div>
+        </Modal>
       </Show>
     </div>
   );
@@ -182,7 +186,7 @@ function VoiceSettings() {
             data-tip={voiceActive() ? "语音通话中无法测试" : undefined}
             onClick={() => void toggleMicTest()}
           >
-            {micTest.on ? "停止检查" : "检查一下"}
+            {micTest.on ? "停止测试" : "测试麦克风"}
           </button>
           <div class="st-meter" role="meter" aria-label="麦克风电平" aria-valuemin={0} aria-valuemax={100} aria-valuenow={micTest.level}>
             <div class="st-meter-fill" style={{ "clip-path": `inset(0 ${100 - micTest.level}% 0 0)` }} />
@@ -194,7 +198,7 @@ function VoiceSettings() {
         <Row label="降噪" for="st-denoise">
           <Switch id="st-denoise" label="降噪" checked={denoise()} onChange={(v) => void setDenoise(v)} />
         </Row>
-        <Row label="降噪模型" for="st-denoise-mode" desc={kookFallback() && denoiseMode() === "kook" ? "KOOK AI 降噪 2.0 不可用，正在使用 RNNoise" : undefined}>
+        <Row label="降噪模型" for="st-denoise-mode" desc={kookFallback() && denoiseMode() === "kook" ? "正在使用 RNNoise" : undefined}>
           <Select id="st-denoise-mode" label="降噪模型" value={denoiseMode()} onChange={(v) => void applyDenoise(denoise(), v as DenoiseMode)}>
             <For each={DENOISE_MODES}>{(m) => <option value={m.id}>{m.name}</option>}</For>
           </Select>

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Ellipsis, MessageSquare, Pencil, Reply, SmilePlus, Trash2 } from "lucide-solid";
 import type { Message, Reaction } from "../../stores/types";
@@ -101,12 +101,12 @@ function Editor(p: { msg: Message; channelId: string; done: () => void }) {
   };
   return (
     <div class="msg-edit">
-      <textarea ref={(el) => queueMicrotask(() => el.focus())} value={text()} onInput={(e) => setText(e.currentTarget.value)}
+      <textarea aria-label="编辑消息" ref={(el) => queueMicrotask(() => el.focus())} value={text()} onInput={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape") p.done();
           else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) (e.preventDefault(), void save());
         }} />
-      <div class="msg-edit-tip">Esc <a onClick={p.done}>取消</a> · Enter <a onClick={() => void save()}>保存</a></div>
+      <div class="msg-edit-tip"><button onClick={p.done}>取消</button><button onClick={() => void save()}>保存</button></div>
     </div>
   );
 }
@@ -123,7 +123,44 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
     setConfirming(false);
     void deleteMessage(ch(), p.msg.id);
   };
+  let rowRoot: HTMLDivElement | undefined;
   let reactBtn: HTMLButtonElement | undefined;
+  let moreBtn: HTMLButtonElement | undefined;
+  let menuBox: HTMLDivElement | undefined;
+  const closeMore = (refocus: boolean) => {
+    setMenu("");
+    setConfirming(false);
+    if (refocus) moreBtn?.focus();
+  };
+  const moreKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMore(true); return; }
+    if (e.key === "Tab") { closeMore(true); return; }
+    const items = [...(menuBox?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : e.key === "ArrowDown" ? (i + 1) % items.length : e.key === "ArrowUp" ? (i + items.length - 1) % items.length : -1;
+    if (next >= 0) { e.preventDefault(); items[next]?.focus(); }
+  };
+  const MoreMenu = () => {
+    onMount(() => menuBox?.querySelector<HTMLButtonElement>("button")?.focus());
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!menuBox?.contains(target) && !moreBtn?.contains(target)) closeMore(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+    return (
+      <div class="msg-pop" ref={menuBox} role="menu" aria-label="消息操作" onKeyDown={moreKey}
+        onFocusOut={(e) => { if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) closeMore(false); }}>
+        <Show when={canEdit(ch(), p.msg)}>
+          <button role="menuitem" onClick={() => { closeMore(false); setEditing(true); }}><Pencil size={16} />编辑</button>
+        </Show>
+        <Show when={canDelete(ch(), p.msg)}>
+          <button class="danger" role="menuitem" onClick={remove}><Trash2 size={16} />{confirming() ? "确认删除" : "删除"}</button>
+        </Show>
+      </div>
+    );
+  };
   const [pickerPos, setPickerPos] = createSignal<Record<string, string>>({});
   const place = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
@@ -164,8 +201,8 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
     });
   };
   return (
-    <div class={`msg ${p.first && !plain() ? "first" : ""} ${plain() ? "system" : ""} ${p.msg.pending ? `pending ${p.msg.pending}` : ""}`} onMouseLeave={() => (menu() !== "picker" && setMenu(""), setConfirming(false))}>
-      <div class="msg-wrap">
+    <div class={`msg ${p.first && !plain() ? "first" : ""} ${plain() ? "system" : ""} ${p.msg.pending ? `pending ${p.msg.pending}` : ""}`} onKeyDown={(e) => { if (e.key === "Escape" && menu() === "more") { e.preventDefault(); closeMore(true); } }}>
+      <div class="msg-wrap" ref={rowRoot} tabIndex={0} aria-label={`${author().name} ${p.msg.time}`}>
         <Show when={p.first && !plain()} fallback={
           <Show when={plain()} fallback={<span class="msg-small-time">{p.msg.short}</span>}>
             <span class="msg-system-mark" aria-hidden="true"><MessageSquare size={18} /></span>
@@ -190,9 +227,9 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
             )}
           </Show>
           <Show when={editing()} fallback={<Body msg={p.msg} />}>
-            <Editor msg={p.msg} channelId={ch()} done={() => setEditing(false)} />
+            <Editor msg={p.msg} channelId={ch()} done={() => { setEditing(false); queueMicrotask(() => moreBtn?.isConnected ? moreBtn.focus() : rowRoot?.focus()); }} />
           </Show>
-          <Show when={p.msg.updatedAt && !editing()}><span class="msg-edited" data-tip="已编辑">（已编辑）</span></Show>
+          <Show when={p.msg.updatedAt && !editing()}><span class="msg-edited" data-tip="已编辑">已编辑</span></Show>
           <Show when={p.msg.pending}>{(s) => <span class="msg-pending">{s() === "editing" ? "保存中…" : "删除中…"}</span>}</Show>
           <Show when={p.msg.reactions?.length}>
             <div class="reactions">
@@ -216,7 +253,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
             </Show>
             <button class="icon-btn" data-tip="回复" aria-label="回复" onClick={reply}><Reply size={20} stroke-width={1.6} /></button>
             <Show when={canEdit(ch(), p.msg) || canDelete(ch(), p.msg)}>
-              <button class="icon-btn" data-tip="更多" aria-label="更多" aria-haspopup="menu" aria-expanded={menu() === "more"} onClick={() => setMenu(menu() === "more" ? "" : "more")}><Ellipsis size={20} /></button>
+              <button ref={moreBtn} class="icon-btn" data-tip="更多" aria-label="更多" aria-haspopup="menu" aria-expanded={menu() === "more"} onClick={() => menu() === "more" ? closeMore(false) : setMenu("more")}><Ellipsis size={20} /></button>
             </Show>
             <Show when={menu() === "picker"}>
               <Portal><EmojiPicker class="react-picker" style={pickerPos()} trigger={() => reactBtn}
@@ -225,16 +262,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
                 onPick={(x) => (react(reactionOf(x)), reactBtn?.focus())}
                 onClose={(refocus) => (setMenu(""), refocus && reactBtn?.focus())} /></Portal>
             </Show>
-            <Show when={menu() === "more"}>
-              <div class="msg-pop">
-                <Show when={canEdit(ch(), p.msg)}>
-                  <button onClick={() => (setMenu(""), setEditing(true))}><Pencil size={16} />编辑</button>
-                </Show>
-                <Show when={canDelete(ch(), p.msg)}>
-                  <button class="danger" onClick={remove}><Trash2 size={16} />{confirming() ? "确认删除" : "删除"}</button>
-                </Show>
-              </div>
-            </Show>
+            <Show when={menu() === "more"}><MoreMenu /></Show>
           </div>
         </Show>
       </div>

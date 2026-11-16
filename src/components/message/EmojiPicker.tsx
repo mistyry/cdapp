@@ -114,7 +114,9 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
     if (!list.length) return;
     const n = Math.max(0, Math.min(list.length - 1, i));
     setActive(n);
-    body.querySelector<HTMLElement>(`[data-i="${n}"]`)?.scrollIntoView({ block: "nearest" });
+    const cell = body.querySelector<HTMLElement>(`[data-i="${n}"]`);
+    cell?.focus({ preventScroll: true });
+    cell?.scrollIntoView({ block: "nearest" });
   };
   const bounds = () => (results() ? [{ start: 0, len: results()!.length }] : sections().map((x, i) => ({ start: offsets()[i], len: x.items.length })));
   const move = (i: number, d: number) => gridMove(bounds(), i, d, cols());
@@ -125,12 +127,23 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
       e.preventDefault();
       e.stopPropagation();
       p.onClose(true);
-    } else if (e.key in step) {
+    } else if (e.target instanceof Element && e.target.closest(".ep-tabs")) {
+      const list = tabs();
+      const i = list.findIndex((t) => t.key === current());
+      const next = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1
+        : e.key === "ArrowRight" ? (i + 1) % list.length : e.key === "ArrowLeft" ? (i + list.length - 1) % list.length : -1;
+      if (next >= 0) {
+        e.preventDefault();
+        switchTab(list[next].key);
+        root.querySelectorAll<HTMLElement>(".ep-tabs [role=tab]")[next]?.focus();
+      }
+    } else if (e.key in step && (e.target === input || (e.target instanceof Element && e.target.closest(".ep-cell")))) {
       if (e.target === input && (e.key === "ArrowLeft" || e.key === "ArrowRight") && query()) return;
       e.preventDefault();
       focusCell(move(active(), step[e.key]));
-    } else if (e.key === "Enter") {
-      const x = flat()[active()];
+    } else if (e.key === "Enter" && (e.target === input || (e.target instanceof Element && e.target.closest(".ep-cell")))) {
+      const index = e.target instanceof HTMLElement && e.target.dataset.i !== undefined ? Number(e.target.dataset.i) : active();
+      const x = flat()[index];
       if (x) {
         e.preventDefault();
         choose(x);
@@ -143,7 +156,8 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
     const label = x.name;
     return (
       <button type="button" class="ep-cell" classList={{ active: active() === i, off: Boolean(reason) }} data-i={i}
-        data-tip={label} aria-label={label} aria-disabled={Boolean(reason)}
+        data-tip={label} aria-label={label} aria-disabled={Boolean(reason)} tabIndex={active() === i ? 0 : -1}
+        onFocus={() => setActive(i)}
         onMouseEnter={() => setActive(i)} onClick={() => choose(x)}>
         <Glyph pick={x} size={26} />
       </button>
@@ -200,7 +214,7 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
           <For each={tabs()}>
             {(t) => (
               <button type="button" role="tab" class="icon-btn" classList={{ on: current() === t.key }} aria-selected={current() === t.key}
-                data-tip={t.title} aria-label={t.title} tabIndex={-1} onClick={() => switchTab(t.key)}>
+                data-tip={t.title} aria-label={t.title} tabIndex={current() === t.key ? 0 : -1} onClick={() => switchTab(t.key)}>
                 {t.key === "recent" ? <Clock size={18} /> : t.key === "personal" ? <User size={18} />
                   : <GuildIcon name={t.guild!.name} icon={t.guild!.icon} size={22} />}
                 <Show when={t.locked}><span class="ep-lock"><Lock size={10} stroke-width={2.5} /></span></Show>

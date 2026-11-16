@@ -330,12 +330,6 @@ impl Session {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))
-}
-
 async fn call<T: Send + 'static>(
     held: &mut Option<Watch>,
     f: impl FnOnce(&Watch) -> Result<T, super::bridge::BridgeError> + Send + 'static,
@@ -343,7 +337,7 @@ async fn call<T: Send + 'static>(
     let w = held
         .take()
         .ok_or_else(|| AppError::Other("观看已结束".into()))?;
-    let (r, w) = blocking(move || (f(&w), w)).await?;
+    let (r, w) = super::start::native(move || Ok((f(&w), w))).await?;
     *held = Some(w);
     r.map_err(|e| AppError::Other(e.to_string()))
 }
@@ -389,20 +383,25 @@ async fn run(
     loop {
         resumes.sync(&mut rebuilt);
         let mut held = None;
-        let r = watch_once(
-            api,
-            req,
+        let r = super::start::until_stopped(
             &mut stop,
-            &mut control,
-            state,
-            frames.clone(),
-            volume,
-            &mut voice,
-            &mut held,
+            watch_once(
+                api,
+                req,
+                &mut control,
+                state,
+                frames.clone(),
+                volume,
+                &mut voice,
+                &mut held,
+            ),
         )
         .await;
-        let _ = tauri::async_runtime::spawn_blocking(move || drop(held)).await;
+        super::start::retire(held);
         let Err(e) = r else { return Ok(()) };
+        if matches!(e, AppError::Cancelled) {
+            return Ok(());
+        }
         let go = resumes
             .recover(e, &mut rebuilt, &mut voice, &mut stop, |e, n| {
                 log::warn!("语音重建期间观看中断：{e}；等待语音恢复后重新观看 {n}/{MAX_RESUMES}");
@@ -423,7 +422,6 @@ fn own_vendor(live: Option<Vendor>) -> AppResult<Vendor> {
 async fn watch_once(
     api: &Api,
     req: &Request,
-    stop: &mut oneshot::Receiver<()>,
     control: &mut mpsc::UnboundedReceiver<Control>,
     state: &StateSink,
     frames: Frames,
@@ -482,13 +480,13 @@ async fn watch_once(
     let (tx, mut events) = mpsc::unbounded_channel();
     let r = req.clone();
     let level = volume.load(std::sync::atomic::Ordering::Relaxed);
-    let mut start = tauri::async_runtime::spawn_blocking(move || {
+    let start = super::start::native(move || {
         let sink = WatchSink {
             events: tx,
             frame: Box::new(on_frame),
         };
         let Some(c) = cred else {
-            return Watch::own(vendor, sink);
+            return Watch::own(vendor, sink).map_err(|e| AppError::Other(e.to_string()));
         };
         let v = c.options;
         Watch::start(
@@ -503,19 +501,9 @@ async fn watch_once(
             },
             sink,
         )
+        .map_err(|e| AppError::Other(e.to_string()))
     });
-    let started = tokio::select! {
-        r = &mut start => r,
-        () = &mut *voice => {
-            if let Ok(Ok(w)) = start.await {
-                *held = Some(w);
-            }
-            return Err(AppError::Other("已退出语音频道".into()));
-        }
-    };
-    let watch = started
-        .map_err(|e| AppError::Other(e.to_string()))?
-        .map_err(|e| AppError::Other(e.to_string()))?;
+    let watch = super::push::until_voice_ends(voice, start).await?;
     *held = Some(watch);
 
     let result = async {
@@ -535,7 +523,6 @@ async fn watch_once(
         };
         loop {
             tokio::select! {
-                _ = &mut *stop => return Ok(()),
                 () = &mut *voice => return Err(AppError::Other("已退出语音频道".into())),
                 () = &mut deadline, if !joined => return Err(AppError::Other("进入分享房间超时".into())),
                 _ = refresh.tick() => renew(api, req, held).await?,

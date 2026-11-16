@@ -66,6 +66,8 @@ pub struct VoiceSlot {
     pub push_to_talk: bool,
     pub talk: crate::audio::capture::Talk,
     pub test: Option<crate::audio::loopback::Loopback>,
+    pub test_request: u64,
+    pub test_generation: u64,
 }
 
 impl VoiceSlot {
@@ -121,8 +123,28 @@ impl VoiceSlot {
     }
 
     pub fn reset_account(&mut self) {
+        self.stop_test();
         self.volumes.clear();
         self.denoised.clear();
+    }
+
+    pub fn admit_test(&mut self, request: Option<u64>) -> bool {
+        if let Some(request) = request {
+            if request <= self.test_request {
+                return false;
+            }
+            self.test_request = request;
+        }
+        self.test_generation = self.test_generation.wrapping_add(1);
+        true
+    }
+
+    pub fn stop_test(&mut self) {
+        self.test_generation = self.test_generation.wrapping_add(1);
+        if let Some(test) = self.test.take() {
+            test.stop();
+            tauri::async_runtime::spawn_blocking(move || drop(test));
+        }
     }
 
     pub fn note_leave(&mut self, request: Option<u64>) {
@@ -253,11 +275,18 @@ fn stop_voice(app: &AppHandle) {
     use tauri::Manager;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        stop_share(&app).await;
-        let old = app.state::<VoiceState>().0.lock().await.session.take();
-        if let Some(v) = old {
-            v.leave().await;
-        }
+        let old = {
+            let state = app.state::<VoiceState>();
+            let mut slot = state.0.lock().await;
+            slot.talk.set(false);
+            slot.stop_test();
+            slot.session.take()
+        };
+        tokio::join!(stop_share(&app), async {
+            if let Some(v) = old {
+                v.leave().await;
+            }
+        });
     });
 }
 
@@ -335,5 +364,19 @@ mod tests {
         assert!(!slot.admit_join(3));
         slot.note_leave(None);
         assert!(slot.admit_join(5));
+    }
+    #[test]
+    fn mic_test_stop_and_reset_invalidate_pending_starts() {
+        let mut slot = VoiceSlot::default();
+        assert!(slot.admit_test(Some(11)));
+        let pending = slot.test_generation;
+        assert!(slot.admit_test(Some(12)));
+        slot.stop_test();
+        assert_ne!(slot.test_generation, pending);
+        assert!(!slot.admit_test(Some(11)));
+        assert!(slot.admit_test(Some(13)));
+        let pending = slot.test_generation;
+        slot.reset_account();
+        assert_ne!(slot.test_generation, pending);
     }
 }

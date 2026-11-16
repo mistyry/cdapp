@@ -31,7 +31,7 @@ function Emoji(p: { name: string; id: string }) {
 
 function Spoiler(p: { children: JSX.Element }) {
   const [shown, setShown] = createSignal(false);
-  return <span class={`spoiler ${shown() ? "shown" : ""}`} data-tip={shown() ? undefined : "点击显示"} role={shown() ? undefined : "button"} tabIndex={shown() ? undefined : 0} aria-label={shown() ? undefined : "隐藏内容，点击显示"} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setShown(true))} onClick={() => setShown(true)}>{p.children}</span>;
+  return <span class={`spoiler ${shown() ? "shown" : ""}`} data-tip={shown() ? undefined : "点击显示"} role={shown() ? undefined : "button"} tabIndex={shown() ? undefined : 0} aria-label={shown() ? undefined : "显示隐藏内容"} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setShown(true))} onClick={() => setShown(true)}>{p.children}</span>;
 }
 
 function Inlines(p: { nodes: Inline[] }): JSX.Element {

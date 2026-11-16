@@ -136,14 +136,17 @@ impl Loopback {
             threads,
         }
     }
-}
-
-impl Drop for Loopback {
-    fn drop(&mut self) {
+    pub(super) fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
         if !self.wake.0.is_invalid() {
             let _ = unsafe { SetEvent(self.wake.0) };
         }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.stop();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }

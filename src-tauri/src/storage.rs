@@ -261,6 +261,24 @@ pub fn write_raw(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+#[allow(clippy::missing_errors_doc)]
+pub fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let Value::Object(mut value) = serde_json::to_value(value)? else {
+        return Err(io::Error::other("存储内容不是 JSON 对象"));
+    };
+    value.insert("v".into(), VERSION.into());
+    Ok(serde_json::to_vec_pretty(&value)?)
+}
+
+#[allow(clippy::missing_errors_doc)]
+pub fn remove_raw(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 #[must_use]
 pub fn info() -> Info {
     STORAGE.get().map_or_else(
@@ -296,18 +314,7 @@ pub fn relocate(target: &Path) -> AppResult<()> {
     if target.join(MARKER).is_file() {
         write_location(&s.fixed, as_custom(s, &target))?;
     } else {
-        if fs::read_dir(&target).is_ok_and(|mut d| d.next().is_some()) {
-            return Err(AppError::Other("所选文件夹不为空".into()));
-        }
-        let existed = target.exists();
-        if let Err(e) = copy_root(&s.root, &target) {
-            if existed {
-                clear_dir(&target);
-            } else {
-                let _ = fs::remove_dir_all(&target);
-            }
-            return Err(e);
-        }
+        install_root(&s.root, &target)?;
         write_location_full(&s.fixed, as_custom(s, &target), Some(&s.root))?;
     }
     FROZEN.store(true, Ordering::SeqCst);
@@ -362,8 +369,39 @@ fn checked_target(root: &Path, target: &Path) -> AppResult<PathBuf> {
     Ok(target)
 }
 
+fn empty_target(target: &Path) -> AppResult<bool> {
+    match fs::read_dir(target) {
+        Ok(mut entries) => {
+            if entries.next().transpose()?.is_some() {
+                return Err(AppError::Other("所选文件夹不为空".into()));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn install_root(from: &Path, to: &Path) -> AppResult<()> {
+    empty_target(to)?;
+    let parent = to
+        .parent()
+        .ok_or_else(|| AppError::Other("无法使用该位置".into()))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".cdapp-migrate-")
+        .tempdir_in(parent)?;
+    copy_root(from, staged.path())?;
+    if empty_target(to)? {
+        fs::remove_dir(to)?;
+    }
+    fs::rename(staged.path(), to)?;
+    let _ = staged.keep();
+    Ok(())
+}
+
 fn copy_root(from: &Path, to: &Path) -> AppResult<()> {
-    let list = files(from);
+    let list = files(from)?;
+    fs::create_dir_all(to)?;
     for (rel, size) in &list {
         if [LOCK, MARKER, LOCATION, CREDENTIALS]
             .iter()
@@ -398,40 +436,24 @@ fn remove_root(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn clear_dir(dir: &Path) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            let _ = if p.is_dir() {
-                fs::remove_dir_all(p)
-            } else {
-                fs::remove_file(p)
-            };
-        }
-    }
-}
-
-fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let Ok(meta) = fs::symlink_metadata(e.path()) else {
-                continue;
-            };
+fn files(dir: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = fs::symlink_metadata(entry.path())?;
             if meta.is_dir() {
-                walk(base, &e.path(), out);
-            } else if meta.is_file()
-                && let Ok(rel) = e.path().strip_prefix(base)
-            {
+                walk(base, &entry.path(), out)?;
+            } else if meta.is_file() {
+                let path = entry.path();
+                let rel = path.strip_prefix(base).map_err(io::Error::other)?;
                 out.push((rel.to_path_buf(), meta.len()));
             }
         }
+        Ok(())
     }
     let mut out = Vec::new();
-    walk(dir, dir, &mut out);
-    out
+    walk(dir, dir, &mut out)?;
+    Ok(out)
 }
 
 fn account_file(user: &str) -> AppResult<PathBuf> {
@@ -561,6 +583,77 @@ mod tests {
         remove_root(&from).unwrap();
         assert!(from.join(CREDENTIALS).is_file());
         assert!(!from.join("cache").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn installs_empty_root_into_new_or_existing_empty_target() {
+        let base = temp("install-empty");
+        let from = base.join("from");
+        write_marker(&from).unwrap();
+        for name in ["new", "existing"] {
+            let to = base.join(name);
+            if name == "existing" {
+                fs::create_dir(&to).unwrap();
+            }
+            install_root(&from, &to).unwrap();
+            assert!(to.join(MARKER).is_file());
+        }
+        assert!(from.join(MARKER).is_file());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn failed_copy_preserves_source_and_existing_target_contents() {
+        let base = temp("failed-install");
+        let from = base.join("from");
+        fs::create_dir_all(from.join("accounts/me")).unwrap();
+        let source = from.join("accounts/me/state.json");
+        fs::write(&source, b"saved").unwrap();
+        let to = base.join("to");
+        fs::create_dir(&to).unwrap();
+        assert!(install_root(&from, &to).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"saved");
+        assert!(to.is_dir());
+        assert!(fs::read_dir(&to).unwrap().next().is_none());
+        fs::write(to.join("user.txt"), b"keep").unwrap();
+        assert!(install_root(&from, &to).is_err());
+        assert_eq!(fs::read(to.join("user.txt")).unwrap(), b"keep");
+        assert_eq!(fs::read(&source).unwrap(), b"saved");
+        assert!(fs::read_dir(&base).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".cdapp-migrate-")
+        }));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn enumeration_failure_does_not_install_a_root() {
+        let base = temp("enumeration-error");
+        let from = base.join("missing");
+        let to = base.join("to");
+        assert!(files(&from).is_err());
+        assert!(install_root(&from, &to).is_err());
+        assert!(!to.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn json_is_versioned_and_remove_is_idempotent() {
+        let bytes = json_bytes(&json!({ "value": 4, "v": 0 })).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({ "v": 1, "value": 4 })
+        );
+        assert!(json_bytes(&Vec::<u8>::new()).is_err());
+        let base = temp("remove");
+        let file = base.join("saved.json");
+        write_raw(&file, &bytes, false).unwrap();
+        remove_raw(&file).unwrap();
+        remove_raw(&file).unwrap();
+        assert!(!file.exists());
         fs::remove_dir_all(base).unwrap();
     }
 

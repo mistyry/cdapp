@@ -58,6 +58,10 @@ impl Loopback {
         }
     }
 
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
     pub fn set_master(&self, percent: u16) {
         self.master.store(percent, Ordering::Relaxed);
     }
@@ -72,7 +76,7 @@ impl Loopback {
 
 impl Drop for Loopback {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -120,6 +124,9 @@ fn run(
     stop: &AtomicBool,
     on_level: &dyn Fn(u8),
 ) -> Result<(), String> {
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let buffer: Shared = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_BUFFER)));
     let level = Arc::new(AtomicU8::new(127));
     let (err_tx, err_rx) = std::sync::mpsc::channel();
@@ -128,6 +135,9 @@ fn run(
     let spk = pick(output, false).ok_or("没有可用的扬声器")?;
     let in_stream = open_input(&mic, gain, denoise, &buffer, &level, &err_tx)
         .map_err(|e| format!("无法打开麦克风：{e}"))?;
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let out_stream =
         open_output(&spk, master, &buffer, &err_tx).map_err(|e| format!("无法打开扬声器：{e}"))?;
 

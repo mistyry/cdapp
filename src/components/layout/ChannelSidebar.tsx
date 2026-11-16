@@ -1,16 +1,16 @@
 import { For, type JSX, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { anyMod, banFromGuild, kickFromGuild, kickFromVoice, modPerms, moveTargets, moveToVoice, setServerMute } from "../../stores/moderation";
 import { Portal } from "solid-js/web";
-import { AudioLines, AudioWaveform, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Keyboard, Menu, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
+import { AudioLines, AudioWaveform, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Keyboard, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
 import type { Channel, Guild } from "../../stores/types";
 import { accessState, dropSelfFromVoice, enterVoice, liveOf, loadDms, permsOf, retryAccess, selectChannel, selectDm, session, visible, voiceBlock } from "../../stores/session";
 import { canGoLive, canRejoin, denoise, setDenoise, dismissVoice, inputMode, isSpeaking, disconnectVoice, latencyLevel, mic, micFailed, output, peerDenoised, pttHeld, setPeerDenoise, setPeerVolume, SHARE_VOLUME_MAX, shareVolumeOf, toggleDeafen, togglePeerMute, toggleMic, voice, voiceActive, voiceStatusText, volumeOf, type VoicePeer } from "../../stores/voice";
 import { wheelAdjust } from "../../lib/wheelStep";
-import { shareSdkReady } from "../../stores/sounds";
+import { retryShareSdk, shareSdkReady, shareSdkState } from "../../stores/sounds";
 import { share, sharing, stopShare } from "../../stores/share";
 import { selfWatchable, setShareVolume, toggleShareMute, watchFromList } from "../../stores/watch";
 
-const shareStatus = () => (share.phase === "live" && share.fps ? `${share.width}×${share.height}，${share.fps} 帧` : undefined);
+const shareStatus = () => (share.phase === "live" && share.fps ? `${share.width}×${share.height} ${share.fps} 帧` : undefined);
 import { DM_VIEW, currentChannelId, currentChatCode, ui, setUi } from "../../stores/ui";
 import RangeSlider from "../common/RangeSlider";
 import Avatar from "../common/Avatar";
@@ -249,10 +249,16 @@ function ChannelItem(p: { c: Channel }) {
         aria-label={[p.c.name, ...icon().parts].join(" ")}
         aria-disabled={noConnect() || undefined}
         class={`channel ${p.c.type === "unknown" || noConnect() ? "unsupported" : ""} ${active() ? "active" : ""} ${preview() ? "has-preview" : ""}`}
-        tabIndex={canJoin() ? 0 : undefined}
+        role={p.c.type === "text" || p.c.type === "voice" ? "button" : undefined}
+        tabIndex={p.c.type === "text" || canJoin() ? 0 : undefined}
         data-focus-tip={canJoin() ? "再次点击进入频道" : undefined}
         onPointerDown={(e) => (armed = canJoin() && document.activeElement === e.currentTarget)}
-        onKeyDown={(e) => e.key === "Enter" && canJoin() && void enterVoice(p.c.id)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          if (p.c.type === "text") void selectChannel(p.c.id);
+          else if (canJoin()) void enterVoice(p.c.id);
+        }}
         onClick={() => {
           if (p.c.type === "text") selectChannel(p.c.id);
           else if (armed && canJoin()) void enterVoice(p.c.id);
@@ -316,7 +322,8 @@ function DmList() {
           const user = () => ({ id: c.target.id, name: c.target.nickname || c.target.username || "未知用户", avatar: c.target.avatar || undefined, online: c.target.online });
           const active = () => currentChatCode() === c.code;
           return (
-            <div class={`dm ${active() ? "active" : ""} ${c.unread && !active() ? "unread" : ""}`} onClick={() => selectDm(c.code)}>
+            <div class={`dm ${active() ? "active" : ""} ${c.unread && !active() ? "unread" : ""}`} role="button" tabIndex={0} aria-current={active()} onClick={() => selectDm(c.code)}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void selectDm(c.code); } }}>
               <Avatar user={user()} size={32} status />
               <div class="dm-info">
                 <div class="dm-name">{user().name}<Show when={c.target.system}><span class="bot-tag">系统</span></Show><Show when={c.target.bot}><span class="bot-tag">机器人</span></Show></div>
@@ -415,9 +422,14 @@ function VoiceBox() {
       </Show>
       <Show when={voiceActive()}>
         <div class="voice-share">
-          <Show when={sharing()} fallback={
+          <Show when={sharing()} fallback={<>
             <button class="share-btn" disabled={!canGoLive() || !shareSdkReady()} onClick={openSharePicker}><Monitor size={18} />屏幕共享</button>
-          }>
+            <Show when={shareSdkState.phase === "loading"}><div class="audio-note" role="status">正在准备共享组件</div></Show>
+            <Show when={shareSdkState.phase === "failed"}>
+              <div class="audio-note warn" role="status">{shareSdkState.message || "共享组件不可用"}</div>
+              <button class="link-btn" onClick={() => void retryShareSdk()}>重试共享组件</button>
+            </Show>
+          </>}>
             <div class="share-live">
               <button class="share-btn" disabled={share.phase !== "live"} onClick={openSharePicker}
                 aria-label="共享画质" aria-description={shareStatus()}>
@@ -511,7 +523,6 @@ export default function ChannelSidebar() {
       <div class="sidebar-top">
         <div class="sidebar-title">
           <span>{ui.view === DM_VIEW ? "私信" : guild().name}</span>
-          <button class="icon-btn" data-tip="服务器菜单" aria-label="服务器菜单"><Menu size={22} /></button>
         </div>
       </div>
       <div class="sidebar-line" />
@@ -534,7 +545,8 @@ export default function ChannelSidebar() {
             return (
               <>
                 <Show when={!grp.loose && grp.channels.some(visible)}>
-                <div class={`group ${open() ? "" : "collapsed"}`} onClick={() => setUi("collapsed", key(), (v) => !v)}>
+                <div class={`group ${open() ? "" : "collapsed"}`} role="button" tabIndex={0} aria-expanded={open()} onClick={() => setUi("collapsed", key(), (v) => !v)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setUi("collapsed", key(), (v) => !v); } }}>
                   <span class="caret"><Caret /></span>
                   <span class="name">{grp.name}</span>
                 </div>

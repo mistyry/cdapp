@@ -66,11 +66,12 @@ export default function App() {
       </Show>
       <TipLayer />
       <Switch>
-        <Match when={storage.info && storage.info.status !== "ready"}><div class="boot" data-tauri-drag-region={dragRegion()}><StorageProblem /></div></Match>
-        <Match when={session.phase === "boot" || soundsPending()}><div class="boot" data-tauri-drag-region={dragRegion()}><BootLoader /></div></Match>
+        <Match when={storage.info && storage.info.status !== "ready"}><div class="boot"><StorageProblem /></div></Match>
+        <Match when={session.phase === "boot" || soundsPending()}><div class="boot"><BootLoader /></div></Match>
         <Match when={session.phase === "restore_failed"}>
-          <div class="boot" data-tauri-drag-region={dragRegion()}>
-            <p>无法连接到 KOOK，登录信息已保留</p>
+          <div class="boot">
+            <p>无法连接到 KOOK</p>
+            <p>登录信息已保留</p>
             <div>
               <button class="login-retry" onClick={boot}>重试</button>
               <button class="login-alt" onClick={skipRestore}>扫码登录</button>
@@ -87,7 +88,8 @@ export default function App() {
               <Show when={stageShown()}><VoiceStage /></Show>
               <div class="stage-row">
                 <ChatPane />
-                <Show when={ui.showMembers && ui.view !== DM_VIEW}><MemberPane /></Show>              </div>
+                <Show when={ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
+              </div>
             </div>
           </div>
           <Show when={ui.settings}><Settings /></Show>

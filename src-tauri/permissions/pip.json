@@ -1,0 +1,16 @@
+{
+  "permission": [
+    {
+      "identifier": "pip-commands",
+      "description": "屏幕共享悬浮窗应用命令",
+      "commands": {
+        "allow": [
+          "watch_pip_current",
+          "watch_key_frame",
+          "watch_pip_ratio",
+          "watch_redirect"
+        ]
+      }
+    }
+  ]
+}

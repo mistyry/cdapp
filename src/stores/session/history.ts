@@ -3,6 +3,7 @@ import type { History, Message } from "../types";
 import { currentChannelId } from "../ui";
 import { toMessage } from "./convert";
 import { denied } from "./access";
+import { removeMessage } from "./edit";
 import { isDmKey, report, session, setSession, st } from "./state";
 
 export const listGen = new Map<string, number>();
@@ -58,6 +59,15 @@ export function freshen(local: Message[], fetched: Message[]): Message[] {
       quote: m.quote?.gone ? m.quote : f.quote,
     };
   });
+}
+
+export function removeMissing(channelId: string, fetched: Message[], known: Set<string>, end: boolean, log: PatchLog) {
+  const ids = new Set(fetched.map((m) => m.id));
+  const touched = new Set(log.map(([id]) => id));
+  const from = end ? -Infinity : fetched[0]?.createAt ?? Infinity;
+  for (const m of session.messages[channelId] ?? []) {
+    if (known.has(m.id) && !ids.has(m.id) && !m.pending && !touched.has(m.id) && (end || m.createAt > from)) removeMessage(channelId, m.id);
+  }
 }
 
 export function patchHistory(channelId: string, patch: Partial<History>) {
@@ -134,11 +144,10 @@ export async function refreshLatest(channelId: string): Promise<boolean> {
     got.push(...(held.get(channelId) ?? []));
     held.delete(channelId);
   }
-  if (joined || known.size === 0) {
+  if (joined || end || known.size === 0) {
+    removeMissing(channelId, got, known, end, log);
     setSession("messages", channelId, (l) => mergeMessages(freshen(l, got), got));
-  } else if (end) {
-    setSession("messages", channelId, (l) => mergeMessages(got, l.filter((x) => !known.has(x.id))));
-    patchHistory(channelId, { end: true });
+    if (end) patchHistory(channelId, { end: true });
   } else {
     setSession("messages", channelId, (l) => mergeMessages(got, l.filter((x) => !known.has(x.id))));
     patchHistory(channelId, { end: false, failed: false });

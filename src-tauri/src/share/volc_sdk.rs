@@ -1,6 +1,5 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -114,11 +113,11 @@ const FILES: &[Entry] = &[
 
 pub use crate::commands::ShareSdk as Status;
 
-static STATUS: OnceLock<Status> = OnceLock::new();
+static STATUS: super::sdk::Loader<String> = super::sdk::Loader::new();
 
 #[must_use]
 pub fn status() -> Option<Status> {
-    STATUS.get().cloned()
+    STATUS.value().map(|version| Status::Ready { version })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -233,29 +232,22 @@ fn load(dir: &Path) -> AppResult<String> {
 }
 
 pub async fn sync() -> Status {
-    if let Some(s) = status() {
-        return s;
+    match STATUS
+        .get(async {
+            let dir = prepare().await.map_err(|e| e.to_string())?;
+            tauri::async_runtime::spawn_blocking(move || load(&dir))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+        })
+        .await
+    {
+        Ok(version) => Status::Ready { version },
+        Err(message) => {
+            log::warn!("屏幕共享组件不可用：{message}");
+            Status::Unavailable { message }
+        }
     }
-    let result = match prepare().await {
-        Ok(dir) => tauri::async_runtime::spawn_blocking(move || load(&dir))
-            .await
-            .map_err(|e| AppError::Other(e.to_string()))
-            .and_then(|r| r),
-        Err(e) => Err(e),
-    };
-    let s = match result {
-        Ok(version) => {
-            log::info!("屏幕共享组件已加载：{version}");
-            Status::Ready { version }
-        }
-        Err(e) => {
-            log::warn!("屏幕共享组件不可用：{e}");
-            Status::Unavailable {
-                message: e.to_string(),
-            }
-        }
-    };
-    STATUS.get_or_init(|| s).clone()
 }
 
 #[cfg(test)]

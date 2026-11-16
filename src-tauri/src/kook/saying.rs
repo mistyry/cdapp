@@ -17,6 +17,7 @@ pub struct Saying {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Cache {
     etag: String,
     data: Vec<Saying>,
@@ -33,9 +34,7 @@ fn save(cache: &Cache) {
     let Some(path) = crate::storage::cache_file(FILE) else {
         return;
     };
-    let r = serde_json::to_vec(cache)
-        .map_err(std::io::Error::from)
-        .and_then(|b| crate::storage::write(&path, &b));
+    let r = crate::storage::json_bytes(cache).and_then(|b| crate::storage::write(&path, &b));
     if let Err(e) = r {
         log::warn!("一言缓存保存失败：{e}");
     }
@@ -102,6 +101,29 @@ async fn fetch(api: &Api, cache: &Cache) -> AppResult<Option<Cache>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_accepts_legacy_fields_and_writes_version() {
+        let cache: Cache =
+            serde_json::from_slice(br#"{"data":[{"game":"G","role_name":"R","words":"W"}]}"#)
+                .unwrap();
+        assert_eq!(cache.etag, "");
+        assert_eq!(cache.data.len(), 1);
+        let value: Value =
+            serde_json::from_slice(&crate::storage::json_bytes(&cache).unwrap()).unwrap();
+        assert_eq!(value["v"], 1);
+        assert_eq!(
+            serde_json::from_value::<Cache>(value).unwrap().data,
+            cache.data
+        );
+        assert_eq!(
+            serde_json::from_slice::<Cache>(b"broken")
+                .unwrap_or_default()
+                .data
+                .len(),
+            0
+        );
+    }
 
     #[test]
     fn parse_skips_bad_items() {

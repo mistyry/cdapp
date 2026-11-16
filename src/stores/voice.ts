@@ -257,8 +257,8 @@ export const [canGoLive, setCanGoLive] = createSignal(false);
 
 export async function joinVoice(channelId: string, password: string | null = null) {
   if (voiceActive() && voice.channelId === channelId) return;
-  if (micTest.on) { ++testSeq; setMicTest({ on: false, level: 0 }); }
   const my = ++seq;
+  const stoppedTest = micTest.on ? stopMicTest() : null;
   setCanGoLive(false);
   api.goliveAllowed().then((ok) => { if (my === seq) setCanGoLive(ok); }, () => {});
   setKookFallback(false);
@@ -271,7 +271,12 @@ export async function joinVoice(channelId: string, password: string | null = nul
   setMic(MIC_IDLE);
   setOutput(OUT_IDLE);
   try {
+    if (stoppedTest) {
+      await stoppedTest;
+      if (my !== seq) return;
+    }
     await ensureListener();
+    if (stoppedTest && my !== seq) return;
     const sent = mic.muted;
     const sentDeaf = output.deafened;
     const generation = await api.voiceJoin(channelId, my, sent, sentDeaf, sentDeaf ? micBeforeDeaf : null, password);
@@ -367,6 +372,7 @@ export function dismissVoice() {
 }
 
 export function resetVoice() {
+  void stopMicTest();
   pttUp();
   seq++;
   setCanGoLive(false);
@@ -404,7 +410,7 @@ export function micHint(): string | null {
   switch (mic.status) {
     case "denied": return "请在系统设置的隐私与安全性中允许 cdapp 使用麦克风，然后点击重试";
     case "no_device": return "请连接麦克风后点击重试";
-    case "device_lost": return mic.message ?? "麦克风已断开，请检查设备后点击重试";
+    case "device_lost": return mic.message ?? "麦克风已断开";
     case "error": return mic.message;
     default: return null;
   }
@@ -845,29 +851,33 @@ export function defaultName(list: DeviceList): string {
 }
 
 export const [micTest, setMicTest] = createStore({ on: false, level: 0, error: null as string | null });
-let testUnlisten: UnlistenFn | null = null;
-let testSeq = 0;
+let testListening: Promise<UnlistenFn> | null = null;
+let testSeq = Date.now() * 1000;
 
 export async function startMicTest() {
   const my = ++testSeq;
   setMicTest({ on: true, level: 0, error: null });
-  testUnlisten ??= await listen<{ kind: "level"; level: number } | { kind: "failed"; message: string }>("mic-test://event", (e) => {
-    if (!micTest.on) return;
-    if (e.payload.kind === "level") setMicTest("level", e.payload.level);
-    else setMicTest({ on: false, level: 0, error: e.payload.message });
-  });
   try {
-    await api.micTest(true);
+    testListening ??= listen<{ request: number; kind: "level"; level: number } | { request: number; kind: "failed"; message: string }>("mic-test://event", (e) => {
+      if (!micTest.on || e.payload.request !== testSeq) return;
+      if (e.payload.kind === "level") setMicTest("level", e.payload.level);
+      else setMicTest({ on: false, level: 0, error: e.payload.message });
+    }).catch((e) => {
+      testListening = null;
+      throw e;
+    });
+    await testListening;
+    if (my !== testSeq || !micTest.on) return;
+    await api.micTest(true, my);
   } catch (e) {
     if (my === testSeq) setMicTest({ on: false, level: 0, error: errorText(e) });
   }
 }
 
 export async function stopMicTest() {
-  ++testSeq;
-  if (!micTest.on) return;
+  const my = ++testSeq;
   setMicTest({ on: false, level: 0 });
-  await api.micTest(false).catch(() => {});
+  await api.micTest(false, my).catch(() => {});
 }
 
 export const toggleMicTest = () => (micTest.on ? stopMicTest() : startMicTest());

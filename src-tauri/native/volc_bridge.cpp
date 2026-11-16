@@ -731,17 +731,20 @@ extern "C" int32_t volc_pause(int32_t paused, int32_t* sdk_rc) {
         }
         rc = SHARE_OK;
         if ((paused != 0) == g_paused) return;
-        g_paused = paused != 0;
+        const bool next = paused != 0;
+        if (next && g_published) {
+            raw = g_room->unpublishScreen(g_media);
+        } else if (!next && !g_published) {
+            raw = g_room->publishScreen(g_media);
+        }
+        if (raw != 0) {
+            rc = SHARE_ERR_PUBLISH;
+            return;
+        }
+        g_published = !next;
+        g_paused = next;
         g_room->sendRoomMessage(g_paused ? kMuteVideo : kUnmuteVideo);
         oemit(SHARE_WEV_PAUSED, g_paused ? 1 : 0);
-        if (g_paused && g_published) {
-            raw = g_room->unpublishScreen(g_media);
-            if (raw == 0) g_published = false;
-        } else if (!g_paused && !g_published) {
-            raw = g_room->publishScreen(g_media);
-            g_published = raw == 0;
-            if (!g_published) rc = SHARE_ERR_PUBLISH;
-        }
     };
     on_sdk(f);
     if (sdk_rc) *sdk_rc = raw;

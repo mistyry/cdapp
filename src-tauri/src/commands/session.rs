@@ -83,15 +83,17 @@ pub async fn logout(
         super::reset(&mut s);
         auth::clear_token()
     };
-    super::stop_share(&app).await;
     let old = {
         let mut slot = voice.0.lock().await;
         slot.reset_account();
+        slot.talk.set(false);
         slot.session.take()
     };
-    if let Some(v) = old {
-        v.leave().await;
-    }
+    tokio::join!(super::stop_share(&app), async {
+        if let Some(v) = old {
+            v.leave().await;
+        }
+    });
     cleared
 }
 

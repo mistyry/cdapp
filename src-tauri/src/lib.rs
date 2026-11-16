@@ -1,4 +1,6 @@
 pub mod audio;
+#[cfg(test)]
+mod command_permissions;
 mod commands;
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod devshot;

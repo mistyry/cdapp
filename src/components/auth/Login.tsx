@@ -2,12 +2,11 @@ import { Show, createSignal, onCleanup, onMount } from "solid-js";
 import { renderSVG } from "uqr";
 import { api, errorText } from "../../lib/api";
 import { enter, session } from "../../stores/session";
-import { dragRegion } from "../../stores/window";
 
 const TEXT = {
   loading: "正在获取二维码",
   waiting: "使用 KOOK 手机端扫码登录",
-  scanned: "已扫码，请在手机上确认",
+  scanned: "在手机上确认登录",
   confirmed: "登录中",
   unknown: "二维码已失效",
   failed: "",
@@ -89,10 +88,11 @@ export default function Login() {
   const canRefresh = () => status() === "unknown" || status() === "failed" || Boolean(error());
 
   return (
-    <div class="login" data-tauri-drag-region={dragRegion()}>
+    <div class="login">
       <div class="login-card">
         <img class="login-logo" src="/icon.svg" alt="" width={64} height={64} draggable={false} />
         <h1>登录 cdapp</h1>
+        <p class="login-unofficial">非官方 KOOK 客户端</p>
         <Show when={session.notice}><p class="login-error">{session.notice}</p></Show>
         <div class="qr" innerHTML={content() && status() !== "unknown" ? renderSVG(content(), { border: 2 }) : ""} />
         <Show when={TEXT[status()]}><p>{TEXT[status()]}</p></Show>

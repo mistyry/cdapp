@@ -33,7 +33,7 @@ function syncAccount() {
   const me = session.me?.id ?? "";
   setEmoji({ recent: [], recentOwner: me });
   if (!me) return;
-  void readAccount(me, "emojiRecent").then((v) => {
+  void readAccount(me, "emojiRecent", { initial: true }).then((v) => {
     if (gen !== accountGen()) return;
     const stored = parseRecent(v == null ? null : JSON.stringify(v));
     const cur = emoji.recent;

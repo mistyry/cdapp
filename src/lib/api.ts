@@ -194,7 +194,7 @@ export const api = {
   voiceSetPeerDenoise: (userId: string, on: boolean) => invoke<void>("voice_set_peer_denoise", { userId, on }),
   voiceSetMaster: (percent: number) => invoke<void>("voice_set_master", { percent }),
   voiceSetGain: (percent: number) => invoke<number>("voice_set_gain", { percent }),
-  micTest: (on: boolean) => invoke<void>("mic_test", { on }),
+  micTest: (on: boolean, request?: number) => invoke<void>("mic_test", { on, request }),
   voiceSetDenoise: (on: boolean, mode?: DenoiseMode) => invoke<void>("voice_set_denoise", { on, mode: mode ?? null }),
   audioPrefs: () => invoke<AudioPrefs>("audio_prefs"),
   setVoiceSwitches: (muted: boolean, deafened: boolean) => invoke<void>("set_voice_switches", { muted, deafened }),
@@ -214,7 +214,23 @@ export const api = {
 export type ErrorKind = "not_sent" | "rejected" | "uncertain" | "local" | "unauthorized" | "rate_limited";
 const KINDS: ErrorKind[] = ["not_sent", "rejected", "uncertain", "local", "unauthorized", "rate_limited"];
 
+function appError(e: unknown): { kind: ErrorKind; message: string } | null {
+  let value = e;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object") return null;
+  const { kind, message } = value as Raw;
+  return KINDS.includes(kind) && typeof message === "string" ? { kind, message } : null;
+}
+
 export function errorText(e: unknown): string {
+  const app = appError(e);
+  if (app) return app.message;
   if (typeof e === "string") return e;
   if (e instanceof Error) return e.message;
   if (e && typeof e === "object" && typeof (e as Raw).message === "string") return (e as Raw).message;
@@ -222,6 +238,5 @@ export function errorText(e: unknown): string {
 }
 
 export function errorKind(e: unknown): ErrorKind {
-  const k = e && typeof e === "object" ? (e as Raw).kind : undefined;
-  return KINDS.includes(k) ? k : "uncertain";
+  return appError(e)?.kind ?? "uncertain";
 }

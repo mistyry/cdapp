@@ -29,6 +29,7 @@ pub const SYSTEM: &[&str] = &[
 ];
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Index {
     v: u64,
     items: BTreeMap<u64, String>,

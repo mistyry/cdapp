@@ -1,6 +1,5 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -69,11 +68,11 @@ const FILES: &[Entry] = &[
     },
 ];
 
-static STATUS: OnceLock<Result<String, String>> = OnceLock::new();
+static STATUS: super::sdk::Loader<String> = super::sdk::Loader::new();
 
 #[must_use]
 pub fn ready() -> bool {
-    matches!(STATUS.get(), Some(Ok(_)))
+    STATUS.value().is_some()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -154,21 +153,18 @@ fn load(dir: &Path) -> AppResult<String> {
 }
 
 pub async fn sync() {
-    if STATUS.get().is_some() {
-        return;
+    if let Err(message) = STATUS
+        .get(async {
+            let dir = prepare().await.map_err(|e| e.to_string())?;
+            tauri::async_runtime::spawn_blocking(move || load(&dir))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+        })
+        .await
+    {
+        log::warn!("Agora 分享组件不可用：{message}");
     }
-    let result = match prepare().await {
-        Ok(dir) => tauri::async_runtime::spawn_blocking(move || load(&dir))
-            .await
-            .map_err(|e| AppError::Other(e.to_string()))
-            .and_then(|r| r),
-        Err(e) => Err(e),
-    };
-    match &result {
-        Ok(v) => log::info!("Agora 分享组件已加载：{v}"),
-        Err(e) => log::warn!("Agora 分享组件不可用：{e}"),
-    }
-    let _ = STATUS.set(result.map_err(|e| e.to_string()));
 }
 
 #[cfg(test)]

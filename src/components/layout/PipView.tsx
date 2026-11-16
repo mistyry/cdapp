@@ -57,7 +57,7 @@ export default function PipView() {
   });
 
   return (
-    <div class={`pip ${waiting() ? "loading" : ""}`} data-tauri-drag-region="deep">
+    <div class={`pip ${waiting() ? "loading" : ""}`}>
       <TipLayer />
       <canvas ref={canvas} class="screen-canvas" />
       <Show when={paused()} fallback={
@@ -69,7 +69,7 @@ export default function PipView() {
           <div class="screen-paused-title">屏幕共享已暂停</div>
         </div>
       </Show>
-      <div class="pip-bar">
+      <div class="pip-bar" data-tauri-drag-region>
         <button class="screen-btn" aria-label="返回" data-tip="返回" onClick={back}>
           <Undo2 size={16} />
         </button>

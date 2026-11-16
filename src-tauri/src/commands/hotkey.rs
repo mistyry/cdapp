@@ -28,6 +28,6 @@ pub async fn hotkey_suspend(on: bool, token: u64, app: AppHandle) -> AppResult<V
 }
 
 #[tauri::command]
-pub async fn hotkey_held(action: String, app: AppHandle) -> bool {
-    app.state::<Hotkeys<Wry>>().held(&action)
+pub async fn hotkey_held(action: String, app: AppHandle) -> AppResult<bool> {
+    Ok(app.state::<Hotkeys<Wry>>().held(&action))
 }

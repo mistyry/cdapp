@@ -173,7 +173,7 @@ export default function MessageList(p: Props) {
     if (h?.failed) return <>历史消息加载失败 <button class="retry" onClick={() => (p.messages.length ? p.onOlder() : p.onRetry())}>重试</button></>;
     if (firstLoad()) return "";
     if (!h || h.loading) return "加载中";
-    if (h.end) return p.messages.length ? "已到达频道开头" : "还没有消息，发送第一条吧";
+    if (h.end) return p.messages.length ? "已到达频道开头" : "还没有消息";
     return "";
   };
 

@@ -3,9 +3,8 @@ import type { Message } from "../types";
 import { isText, parseCards, toAttachment, Kind } from "../../lib/content";
 import { ui, setUi, DM_VIEW, currentChatCode } from "../ui";
 import { parse, plainContent, remember, rememberRefs, stamp, toMessage, toQuote, toUser } from "./convert";
-import { removeMessage } from "./edit";
 import { firstSeen } from "./gateway";
-import { append, deleted, freshen, genOf, listGen, loading, mergeMessages, patchHistory, settleFetched, trackFetch, untrackFetch } from "./history";
+import { append, deleted, freshen, genOf, listGen, loading, mergeMessages, patchHistory, removeMissing, settleFetched, trackFetch, untrackFetch } from "./history";
 import { dmKey, report, session, setSession, st } from "./state";
 import { readCurrent, reading } from "./unread";
 
@@ -26,6 +25,9 @@ export function upsertDms(list: DmChatDto[], refresh?: { pageTotal: number }) {
     byCode.set(c.code, next);
     if (c.target.id) setSession("dmByUser", c.target.id, c.code);
     remember({ id: c.target.id, name: c.target.nickname || c.target.username || "未知用户", tag: c.target.identifyNum || undefined, avatar: c.target.avatar || undefined, online: c.target.online });
+  }
+  for (const [user, code] of Object.entries(session.dmByUser)) {
+    if (!byCode.has(code)) setSession("dmByUser", user, undefined!);
   }
   setSession("dms", [...byCode.values()].sort((a, b) => b.latestAt - a.latestAt));
 }
@@ -65,7 +67,7 @@ export const dmOpens = new Map<string, Promise<string | null>>();
 export async function openDmWith(userId: string): Promise<string | null> {
   if (!userId || userId === session.me?.id) return null;
   const known = session.dmByUser[userId];
-  if (known) {
+  if (known && dmOf(known)) {
     await selectDm(known);
     return known;
   }
@@ -129,23 +131,20 @@ export function loadDmHistory(code: string): Promise<void> {
 export async function refreshDm(code: string): Promise<boolean> {
   const key = dmKey(code);
   const gen = st.account;
+  const lg = genOf(key);
+  const known = new Set((session.messages[key] ?? []).map((m) => m.id));
   const log = trackFetch(key);
   try {
     const page = await api.dmMessages(code);
-    if (gen !== st.account || !session.messages[key]) return true;
+    if (gen !== st.account || lg !== genOf(key) || !session.messages[key]) return true;
     const fetched = settleFetched(key, page.items.map(toMessage), log);
-    const known = new Set(session.messages[key].map((m) => m.id));
     if (!known.size || fetched.some((m) => known.has(m.id)) || page.end) {
-      const ids = new Set(fetched.map((m) => m.id));
-      const from = page.end ? -Infinity : fetched[0]?.createAt ?? Infinity;
-      const to = fetched[fetched.length - 1]?.createAt ?? -Infinity;
-      const gone = session.messages[key].filter((m) => !ids.has(m.id) && !m.pending && m.createAt >= from && m.createAt <= to).map((m) => m.id);
-      for (const id of gone) removeMessage(key, id);
+      removeMissing(key, fetched, known, page.end, log);
       setSession("messages", key, (l) => mergeMessages(freshen(l, fetched), fetched));
       if (page.end) patchHistory(key, { end: true });
     } else {
       listGen.set(key, genOf(key) + 1);
-      setSession("messages", key, fetched);
+      setSession("messages", key, (l) => mergeMessages(fetched, l.filter((m) => !known.has(m.id))));
       patchHistory(key, { end: false, failed: false, loading: false });
     }
     return true;

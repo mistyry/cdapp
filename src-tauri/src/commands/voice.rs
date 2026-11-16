@@ -54,16 +54,23 @@ pub async fn voice_join(
     let api = api(&state)?;
     check_loaded(&state, &api, &channel_id, Need::Connect).await?;
     let token = api.token().unwrap_or_default().to_owned();
-    super::stop_share(&app).await;
+    let old = {
+        let mut slot = voice.0.lock().await;
+        if !slot.admit_join(request) {
+            return Err(AppError::Cancelled);
+        }
+        slot.talk.set(false);
+        slot.stop_test();
+        slot.session.take()
+    };
+    tokio::join!(super::stop_share(&app), async {
+        if let Some(old) = old {
+            old.leave().await;
+        }
+    });
     let mut slot = voice.0.lock().await;
-    if !slot.admit_join(request) {
+    if slot.latest != request {
         return Err(AppError::Cancelled);
-    }
-    if let Some(old) = slot.session.take() {
-        old.leave().await;
-    }
-    if let Some(t) = slot.test.take() {
-        let _ = tauri::async_runtime::spawn_blocking(move || drop(t)).await;
     }
     if lock(&state)?.token.as_deref() != Some(token.as_str()) {
         return Err(AppError::NotLoggedIn);
@@ -136,16 +143,18 @@ pub async fn voice_leave(
     app: AppHandle,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    super::stop_share(&app).await;
     let old = {
         let mut slot = voice.0.lock().await;
         slot.note_leave(request);
-        slot.talk.set(!slot.push_to_talk);
+        slot.talk.set(false);
+        slot.stop_test();
         slot.session.take()
     };
-    if let Some(s) = old {
-        s.leave().await;
-    }
+    tokio::join!(super::stop_share(&app), async {
+        if let Some(s) = old {
+            s.leave().await;
+        }
+    });
     Ok(())
 }
 
@@ -443,46 +452,66 @@ pub fn close_talk<R: tauri::Runtime>(app: &AppHandle<R>) {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum MicTestEvent {
-    Level { level: u8 },
-    Failed { message: String },
+    Level {
+        request: Option<u64>,
+        level: u8,
+    },
+    Failed {
+        request: Option<u64>,
+        message: String,
+    },
 }
 
 #[tauri::command]
 pub async fn mic_test(
     on: bool,
+    request: Option<u64>,
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
+    let token = if on {
+        Some(super::token_of(&state)?)
+    } else {
+        None
+    };
+    let generation = {
+        let mut slot = voice.0.lock().await;
+        if !slot.admit_test(request) {
+            return Ok(());
+        }
+        slot.stop_test();
+        slot.test_generation
+    };
     if on {
         need_license(&state, &voice).await;
-    }
-    let old = {
         let mut slot = voice.0.lock().await;
-        let old = slot.test.take();
-        if on {
-            if slot.session.as_ref().is_some_and(|s| !s.is_finished()) {
-                return Err(AppError::Other("语音通话中无法测试麦克风".into()));
-            }
-            let (a, b) = (app.clone(), app);
-            slot.test = Some(crate::audio::loopback::Loopback::start(
-                slot.input.clone(),
-                slot.output.clone(),
-                slot.gain.clone(),
-                slot.denoise.clone(),
-                slot.master.unwrap_or(100),
-                move |level| {
-                    let _ = a.emit("mic-test://event", MicTestEvent::Level { level });
-                },
-                move |message| {
-                    let _ = b.emit("mic-test://event", MicTestEvent::Failed { message });
-                },
-            ));
+        if generation != slot.test_generation {
+            return Ok(());
         }
-        old
-    };
-    if let Some(t) = old {
-        let _ = tauri::async_runtime::spawn_blocking(move || drop(t)).await;
+        if lock(&state)?.token != token {
+            return Err(AppError::Cancelled);
+        }
+        if slot.session.as_ref().is_some_and(|s| !s.is_finished()) {
+            return Err(AppError::Other("语音通话中无法测试麦克风".into()));
+        }
+        let (a, b) = (app.clone(), app);
+        slot.test = Some(crate::audio::loopback::Loopback::start(
+            slot.input.clone(),
+            slot.output.clone(),
+            slot.gain.clone(),
+            slot.denoise.clone(),
+            slot.master.unwrap_or(100),
+            move |level| {
+                let _ = a.emit("mic-test://event", MicTestEvent::Level { request, level });
+            },
+            move |message| {
+                let _ = b.emit(
+                    "mic-test://event",
+                    MicTestEvent::Failed { request, message },
+                );
+            },
+        ));
     }
     Ok(())
 }

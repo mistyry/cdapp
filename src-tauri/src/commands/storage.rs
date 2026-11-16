@@ -58,7 +58,6 @@ pub async fn set_account_state(user: String, key: String, value: Value) -> AppRe
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-pub fn restart(app: AppHandle) {
+pub async fn restart(app: AppHandle) -> AppResult<()> {
     app.restart();
 }

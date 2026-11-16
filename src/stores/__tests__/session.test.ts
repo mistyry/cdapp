@@ -207,7 +207,7 @@ test("确定未发出时为失败，可重试且不重复", async () => {
   expect(session.messages["A-t1"].length).toBe(1);
 });
 
-test("结果不确定时不允许直接重试，核对到已送达则不重发", async () => {
+test("结果不确定时不允许直接重试，历史同文不自动判定送达", async () => {
   await selectGuild("A");
   auto.send_message = fail("uncertain");
   send(T1, "same");
@@ -219,18 +219,18 @@ test("结果不确定时不允许直接重试，核对到已送达则不重发",
   expect(calls.filter((c) => c.cmd === "send_message").length).toBe(1);
   auto.messages = () => pg([{ id: "srv", author: { id: "me" }, content: "same", create_at: o.createAt + 10 }]);
   await verify("A-t1", o.localId);
-  expect(box()).toEqual([]);
+  expect(box()[0]).toMatchObject({ status: "uncertain", error: "无法确认发送结果" });
   expect(session.messages["A-t1"].map((m) => m.id)).toEqual(["srv"]);
   expect(calls.filter((c) => c.cmd === "send_message").length).toBe(1);
 });
 
-test("核对未找到时转为可重发", async () => {
+test("核对未找到时保持结果不确定", async () => {
   await selectGuild("A");
   auto.send_message = fail("uncertain");
   send(T1, "lost");
   await flush();
   await verify("A-t1", box()[0].localId);
-  expect(box()[0]).toMatchObject({ status: "failed" });
+  expect(box()[0]).toMatchObject({ status: "uncertain", error: "无法确认发送结果" });
 });
 
 test("无法识别的错误按不确定处理", async () => {
@@ -1652,7 +1652,7 @@ test("上传失败可重试；上传成功发送失败后重试不重新上传",
   expect(box()).toEqual([]);
 });
 
-test("文件发送结果不确定时按资源地址核对，不重复发送", async () => {
+test("相同图片地址不能确认发送结果", async () => {
   await selectGuild("A");
   auto.upload = () => ({ url: "https://img/a.png" });
   auto.send_message = fail("uncertain");
@@ -1665,7 +1665,7 @@ test("文件发送结果不确定时按资源地址核对，不重复发送", as
   expect(sends().length).toBe(1);
   auto.messages = () => pg([{ rong_id: "m1", type: 2, content: "https://img/a.png", create_at: Date.now(), author: { id: "me" } }]);
   await verify("A-t1", box()[0].localId);
-  expect(box()).toEqual([]);
+  expect(box()[0]).toMatchObject({ status: "uncertain", error: "无法确认发送结果" });
   expect(sends().length).toBe(1);
   expect(session.messages["A-t1"].map((m) => m.id)).toContain("m1");
 });
@@ -1724,7 +1724,7 @@ test("多个附件按选择顺序发送：文字先发，后选的小文件先�
   expect(box()).toEqual([]);
 });
 
-test("文件卡片核对按解析后的地址比对，兼容斜杠转义", async () => {
+test("文件卡片地址解析不改变发送结果的不确定状态", async () => {
   await selectGuild("A");
   auto.upload = () => ({ url: "https://f/x.zip" });
   auto.send_message = fail("uncertain");
@@ -1735,7 +1735,7 @@ test("文件卡片核对按解析后的地址比对，兼容斜杠转义", async
   expect(cardFileSrcs(escaped)).toEqual(["https://f/x.zip"]);
   auto.messages = () => pg([{ rong_id: "m1", type: 10, content: escaped, create_at: Date.now(), author: { id: "me" } }]);
   await verify("A-t1", box()[0].localId);
-  expect(box()).toEqual([]);
+  expect(box()[0]).toMatchObject({ status: "uncertain", error: "无法确认发送结果" });
   expect(sends().length).toBe(1);
 });
 
@@ -2067,7 +2067,7 @@ test("私信发送结果不确定时按私信历史核对，不重发也不查�
   expect(calls.filter((x) => x.cmd === "send_direct").length).toBe(1);
   expect(calls.some((x) => x.cmd === "messages")).toBe(false);
   expect(session.messages[dmKey(CODE_A)].some((m) => m.id === "m9")).toBe(true);
-  expect(session.outbox[dmKey(CODE_A)]).toEqual([]);
+  expect(session.outbox[dmKey(CODE_A)][0]).toMatchObject({ status: "uncertain", error: "无法确认发送结果" });
 });
 
 test("私信编辑删除只对本人消息开放，走私信接口；对方消息给出明确提示且不请求", async () => {
@@ -3511,4 +3511,146 @@ test("按键说话：后端拒绝打开时撤销按住状态", async () => {
   expect(vs.pttHeld()).toBe(false);
   await vs.setInputMode("voice");
   await vs.leaveVoice();
+});
+
+
+test("补偿删除已不存在的频道尾部消息并标记引用", async () => {
+  auto.messages = () => pg([m("a", 10), m("b", 20), { ...m("c", 30), quote: { rong_id: "b", type: 1, content: "b" } }]);
+  await selectGuild("A");
+  auto.messages = () => pg([m("a", 10), { ...m("c", 30), quote: { rong_id: "b", type: 1, content: "b" } }]);
+  await loadHistory("A-t1");
+  expect(ids("A-t1")).toEqual(["a", "c"]);
+  expect(session.messages["A-t1"][1].quote?.gone).toBe(true);
+  auto.messages = () => pg([m("a", 10)]);
+  await loadHistory("A-t1");
+  expect(ids("A-t1")).toEqual(["a"]);
+});
+
+test("频道完整空历史清除旧消息并保留请求期间的消息", async () => {
+  auto.messages = () => pg([m("a", 10), m("b", 20)]);
+  await selectGuild("A");
+  hold.add("messages");
+  const pendingHistory = loadHistory("A-t1");
+  push("A-t1", "live", 15);
+  release("messages", pg([]));
+  await pendingHistory;
+  expect(ids("A-t1")).toEqual(["live"]);
+});
+
+test("补偿不清除请求期间编辑的消息且删除日志仍生效", async () => {
+  auto.messages = () => pg([m("a", 10), m("b", 20), m("c", 30)]);
+  await selectGuild("A");
+  hold.add("messages");
+  const pendingHistory = loadHistory("A-t1");
+  sys("updated_message", { channel_id: "A-t1", rong_id: "b", content: "changed", updated_at: 40 });
+  sys("deleted_message", { channel_id: "A-t1", rong_id: "c" });
+  release("messages", pg([m("a", 10), m("c", 30)]));
+  await pendingHistory;
+  expect(ids("A-t1")).toEqual(["a", "b"]);
+  expect(session.messages["A-t1"][1].content).toBe("changed");
+});
+
+test("频道补偿保留正在编辑但快照缺失的消息", async () => {
+  auto.messages = () => pg([m("a", 10, "me"), m("b", 20)]);
+  await selectGuild("A");
+  hold.add("update_message");
+  const editing = editMessage("A-t1", "a", "draft");
+  auto.messages = () => pg([]);
+  await loadHistory("A-t1");
+  expect(ids("A-t1")).toEqual(["a"]);
+  expect(session.messages["A-t1"][0]).toMatchObject({ content: "draft", pending: "editing" });
+  release("update_message", null);
+  await editing;
+});
+
+test("私信补偿删除末尾消息与完整空历史", async () => {
+  await openA([dmMsg("d1", 1), dmMsg("d2", 2)]);
+  auto.dm_messages = () => pg([dmMsg("d1", 1)]);
+  await loadDmHistory(CODE_A);
+  expect(session.messages[dmKey(CODE_A)].map((m) => m.id)).toEqual(["d1"]);
+  auto.dm_messages = () => pg([]);
+  await loadDmHistory(CODE_A);
+  expect(session.messages[dmKey(CODE_A)]).toEqual([]);
+});
+
+test("私信空历史补偿保留请求期间的新消息和编辑", async () => {
+  await openA([dmMsg("d1", 1), dmMsg("d2", 2)]);
+  hold.add("dm_messages");
+  const pendingHistory = loadDmHistory(CODE_A);
+  onEvent(pm(CODE_A, "live", 3));
+  onEvent(sysEv("private_message_updated", { code: CODE_A, rong_id: "d1", content: "changed", updated_at: 4 }));
+  release("dm_messages", pg([]));
+  await pendingHistory;
+  expect(session.messages[dmKey(CODE_A)].map((m) => m.id)).toEqual(["d1", "live"]);
+  expect(session.messages[dmKey(CODE_A)][0].content).toBe("changed");
+});
+
+test("移除的私信会话清理映射并可从成员重新打开", async () => {
+  await openA();
+  auto.dm_chats = () => ({ items: [], page: 1, pageTotal: 1, total: 0 });
+  await loadDms();
+  expect(session.dmByUser.u1).toBeUndefined();
+  auto.open_dm = () => chat(CODE_A, "u1", 2);
+  await openDmWith("u1");
+  expect(calls.filter((c) => c.cmd === "open_dm")).toHaveLength(1);
+  expect(canSend()).toBe(true);
+});
+
+for (const scenario of [
+  { name: "发送前同文", offsets: [-59000], end: true },
+  { name: "多个发送后同文", offsets: [1, 2], end: true },
+  { name: "非完整空页", offsets: [], end: false },
+]) {
+  test("核对" + scenario.name + "保持不确定并可取回编辑", async () => {
+    await selectGuild("A");
+    auto.send_message = fail("uncertain");
+    send(T1, "same");
+    await flush();
+    const o = box()[0];
+    auto.messages = () => pg(scenario.offsets.map((offset, i) => ({ ...m("old-" + i, o.createAt + offset, "me"), content: "same" })), scenario.end);
+    await verify("A-t1", o.localId);
+    expect(box()[0]).toMatchObject({ status: "uncertain", text: "same", error: "无法确认发送结果" });
+    retry("A-t1", o.localId);
+    await flush();
+    expect(calls.filter((c) => c.cmd === "send_message")).toHaveLength(1);
+    setUi("drafts", "channel:A-t1", "new draft");
+    discard("A-t1", o.localId, true);
+    expect(box()).toHaveLength(1);
+    setUi("drafts", "channel:A-t1", "");
+    discard("A-t1", o.localId, true);
+    expect(ui.drafts["channel:A-t1"]).toBe("same");
+    expect(box()).toEqual([]);
+  });
+}
+
+
+test("有限历史页保留最旧毫秒边界外未返回的消息", async () => {
+  auto.messages = () => pg([m("boundary", 10), m("same-time", 10), m("gone", 20)], false);
+  await selectGuild("A");
+  auto.messages = () => pg([m("boundary", 10), m("new", 30)], false);
+  await loadHistory("A-t1");
+  expect(ids("A-t1")).toEqual(["boundary", "same-time", "new"]);
+});
+
+test("私信有限历史页保留同毫秒边界消息", async () => {
+  await openA([dmMsg("boundary", 10), dmMsg("same-time", 10), dmMsg("gone", 20)]);
+  auto.dm_messages = () => pg([dmMsg("boundary", 10), dmMsg("new", 30)], false);
+  await loadDmHistory(CODE_A);
+  expect(session.messages[dmKey(CODE_A)].map((m) => m.id)).toEqual(["boundary", "same-time", "new"]);
+});
+
+
+test("核对不把最新页拼接到跳转历史片段", async () => {
+  await selectGuild("A");
+  auto.send_message = fail("uncertain");
+  send(T1, "same");
+  await flush();
+  const o = box()[0];
+  setSession("messages", "A-t1", [{ id: "old", author: "u", type: 1, content: "old", createAt: 1, time: "", short: "" }]);
+  setSession("history", "A-t1", { end: false, loading: false, failed: false, newer: true });
+  auto.messages = () => pg([m("latest", Date.now())], false);
+  await verify("A-t1", o.localId);
+  expect(ids("A-t1")).toEqual(["old"]);
+  expect(session.history["A-t1"].newer).toBe(true);
+  expect(box()[0].status).toBe("uncertain");
 });

@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
-import { CirclePlus, FileText, Image, Search, Smile, Users, X } from "lucide-solid";
+import { CirclePlus, FileText, Image, Smile, Users, X } from "lucide-solid";
 import { canSend, cancelUpload, dmKey, dmOf, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, sendBlock, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
 import MessageList from "../message/MessageList";
@@ -22,7 +22,7 @@ export default function ChatPane() {
     switch (sendBlock()) {
       case "loading": return "正在确认发送权限";
       case "failed": return "无法确认发送权限";
-      case "denied": return "此频道为只读，你没有发言的权限";
+      case "denied": return "此频道为只读";
       default: return "无法在此发送消息";
     }
   };
@@ -108,12 +108,13 @@ export default function ChatPane() {
                         <Match when={o.status === "failed"}>
                           {o.file && !o.file.url ? "上传失败" : "发送失败"}{o.error ? `：${o.error}` : ""}
                           <button onClick={() => retry(o.channelId, o.localId)}>重试</button>
-                          <button onClick={() => discard(o.channelId, o.localId, true)}>编辑</button>
+                          <button disabled={!o.file && Boolean(text())} onClick={() => discard(o.channelId, o.localId, true)}>编辑</button>
                           <button onClick={() => discard(o.channelId, o.localId, false)}>删除</button>
                         </Match>
                         <Match when={o.status === "uncertain"}>
-                          无法确认是否已发送{o.error ? `：${o.error}` : ""}
+                          {o.error || "无法确认发送结果"}
                           <button onClick={() => verify(o.channelId, o.localId)}>核对</button>
+                          <button disabled={!o.file && Boolean(text())} onClick={() => discard(o.channelId, o.localId, true)}>取回编辑</button>
                           <button onClick={() => discard(o.channelId, o.localId, false)}>忽略</button>
                         </Match>
                       </Switch>
@@ -159,7 +160,7 @@ export default function ChatPane() {
           <EmojiPicker class="composer-picker" trigger={() => emojiBtn}
             purpose={{ use: "send", guildId: ui.target.kind === "channel" ? ui.target.guildId : null }}
             onPick={(x) => input?.insert(x)}
-            onClose={(refocus) => { setPicking(false); if (refocus) input?.focus(); }} />
+            onClose={(refocus) => { setPicking(false); if (refocus) emojiBtn?.focus(); }} />
         </Show>
         <EmojiInput
           ref={(a) => (input = a)}
@@ -214,8 +215,7 @@ export default function ChatPane() {
               <span class="title">{c().name}</span>
               <span class="topic" />
               <div class="tools">
-                <button class="icon-btn" data-tip="搜索" aria-label="搜索"><Search size={20} /></button>
-                <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" onClick={() => setUi("showMembers", (v) => !v)}>
+                <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" aria-pressed={ui.showMembers} onClick={() => setUi("showMembers", (v) => !v)}>
                   <Users size={20} />
                 </button>
               </div>

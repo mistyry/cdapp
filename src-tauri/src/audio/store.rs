@@ -80,7 +80,7 @@ pub fn save(prefs: &AudioPrefs) -> io::Result<()> {
     let Some(path) = crate::storage::config_file(FILE) else {
         return Ok(());
     };
-    crate::storage::write(&path, &serde_json::to_vec_pretty(prefs)?)
+    crate::storage::write(&path, &crate::storage::json_bytes(prefs)?)
 }
 
 static PENDING: Mutex<Option<AudioPrefs>> = Mutex::new(None);
@@ -136,7 +136,9 @@ mod tests {
             denoise_mode: crate::audio::denoise::Mode::Rnnoise,
             push_to_talk: true,
         };
-        crate::storage::write_raw(&path, &serde_json::to_vec(&p).unwrap(), false).unwrap();
+        crate::storage::write_raw(&path, &crate::storage::json_bytes(&p).unwrap(), false).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["v"], 1);
         assert_eq!(AudioPrefs::parse(&fs::read(&path).unwrap()), p);
         assert!(!path.with_extension("tmp").exists());
         let _ = fs::remove_dir_all(dir);

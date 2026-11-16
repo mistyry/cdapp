@@ -101,17 +101,28 @@ const REBUILD_GRACE: Duration = Duration::from_secs(5);
 
 pub(super) type Voice = futures_util::future::Fuse<VoiceEnded>;
 
-static LIVE_VENDOR: std::sync::Mutex<Option<Vendor>> = std::sync::Mutex::new(None);
+static LIVE_VENDOR: std::sync::Mutex<(u64, Option<Vendor>)> = std::sync::Mutex::new((0, None));
 
-fn set_live_vendor(v: Option<Vendor>) {
+fn set_live_vendor(v: Option<Vendor>) -> u64 {
     if let Ok(mut g) = LIVE_VENDOR.lock() {
-        *g = v;
+        g.0 = g.0.wrapping_add(1);
+        g.1 = v;
+        return g.0;
+    }
+    0
+}
+
+fn clear_live_vendor(owner: u64) {
+    if let Ok(mut g) = LIVE_VENDOR.lock()
+        && g.0 == owner
+    {
+        g.1 = None;
     }
 }
 
 #[must_use]
 pub fn live_vendor() -> Option<Vendor> {
-    LIVE_VENDOR.lock().ok().and_then(|g| *g)
+    LIVE_VENDOR.lock().ok().and_then(|g| g.1)
 }
 
 fn voice_gone() -> AppError {
@@ -238,7 +249,7 @@ impl Session {
                 &api, req, stop_rx, control_rx, &sink, voice, rebuilt, &mut push,
             )
             .await;
-            release(&mut push).await;
+            release(&mut push);
             let message = r.err().map(|e| {
                 log::warn!("屏幕共享结束：{e}");
                 e.to_string()
@@ -258,11 +269,17 @@ impl Session {
     ///
     /// 推流已结束、接口失败或编码配置失败。
     pub async fn update(&self, tier: Tier) -> AppResult<()> {
+        self.update_request(tier)?
+            .await
+            .map_err(|_| AppError::Other("推流已结束".into()))?
+    }
+
+    pub(crate) fn update_request(&self, tier: Tier) -> AppResult<oneshot::Receiver<AppResult<()>>> {
         let (tx, rx) = oneshot::channel();
         self.control
             .send(Control::Update(tier, tx))
             .map_err(|_| AppError::Other("推流已结束".into()))?;
-        rx.await.map_err(|_| AppError::Other("推流已结束".into()))?
+        Ok(rx)
     }
 
     /// # Errors
@@ -298,6 +315,7 @@ struct Push {
     source: (u32, u32),
     kbps: u32,
     vendor: Vendor,
+    owner: Option<u64>,
 }
 
 impl Push {
@@ -316,7 +334,7 @@ impl Push {
             .live
             .take()
             .ok_or_else(|| AppError::Other("推流已结束".into()))?;
-        let (result, live) = blocking(move || (f(&live), live)).await?;
+        let (result, live) = super::start::native(move || Ok((f(&live), live))).await?;
         self.live = Some(live);
         result.map_err(|e| AppError::Other(e.to_string()))
     }
@@ -330,22 +348,15 @@ impl Push {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))
-}
-
-async fn release(push: &mut Push) {
+fn release(push: &mut Push) {
     let (sound, live) = (push.sound.take(), push.live.take());
-    if live.is_some() {
-        set_live_vendor(None);
+    if let Some(owner) = push.owner.take() {
+        clear_live_vendor(owner);
     }
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        drop(sound);
-        drop(live);
-    })
-    .await;
+    if let Some(sound) = &sound {
+        sound.stop();
+    }
+    super::start::retire((sound, live));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -364,18 +375,16 @@ async fn run(
     let mut resumes = Resumes::new(&mut rebuilt);
     loop {
         resumes.sync(&mut rebuilt);
-        let r = live(
-            api,
-            &mut req,
+        let r = super::start::until_stopped(
             &mut stop,
-            &mut control,
-            sink,
-            &mut voice,
-            push,
+            until_voice_ends(&mut voice, live(api, &mut req, &mut control, sink, push)),
         )
         .await;
         let Err(e) = r else { return Ok(()) };
-        release(push).await;
+        if matches!(e, AppError::Cancelled) {
+            return Ok(());
+        }
+        release(push);
         let go = resumes
             .recover(e, &mut rebuilt, &mut voice, &mut stop, |e, n| {
                 log::warn!(
@@ -392,15 +401,11 @@ async fn run(
 async fn live(
     api: &Api,
     req: &mut Request,
-    stop: &mut oneshot::Receiver<()>,
     control: &mut mpsc::UnboundedReceiver<Control>,
     sink: &Sink,
-    voice: &mut Voice,
     push: &mut Push,
 ) -> AppResult<()> {
-    let Some(mut events) = until_voice_ends(voice, begin(api, req, stop, push)).await? else {
-        return Ok(());
-    };
+    let mut events = begin(api, req, push).await?;
     let (width, height) = push.size;
     log::info!(
         "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
@@ -417,8 +422,6 @@ async fn live(
     refresh.tick().await;
     loop {
         let renew = tokio::select! {
-            _ = &mut *stop => return Ok(()),
-            () = &mut *voice => return Err(voice_gone()),
             _ = refresh.tick() => true,
             c = control.recv() => match c {
                 Some(Control::Update(tier, reply)) => {
@@ -537,9 +540,8 @@ async fn on_event(
 async fn begin(
     api: &Api,
     req: &Request,
-    stop: &mut oneshot::Receiver<()>,
     push: &mut Push,
-) -> AppResult<Option<mpsc::UnboundedReceiver<Event>>> {
+) -> AppResult<mpsc::UnboundedReceiver<Event>> {
     let got = api
         .go_live(&req.channel_id, &req.user_id, req.tier, req.vendor)
         .await?;
@@ -560,7 +562,7 @@ async fn begin(
     push.size = fit::tier_box(req.tier.resolution);
     let (tx, mut events) = mpsc::unbounded_channel();
     let (r, kbps, (width, height)) = (req.clone(), push.kbps, push.size);
-    let live = blocking(move || {
+    let live = super::start::native(move || {
         Live::start(
             vendor,
             &LiveParams {
@@ -578,9 +580,9 @@ async fn begin(
             },
             tx,
         )
+        .map_err(|e| AppError::Other(e.to_string()))
     })
-    .await?
-    .map_err(|e| AppError::Other(e.to_string()))?;
+    .await?;
     push.live = Some(live);
 
     let mut joined = false;
@@ -589,7 +591,6 @@ async fn begin(
     tokio::pin!(deadline);
     while !joined || frame.is_none() {
         tokio::select! {
-            _ = &mut *stop => return Ok(None),
             () = &mut deadline => return Err(AppError::Other("屏幕共享启动超时".into())),
             e = events.recv() => match e {
                 Some(Event::RoomState(0)) => joined = true,
@@ -613,7 +614,7 @@ async fn begin(
     push.encode(fit::fit(req.tier.resolution, source), req.tier.frame_rate)
         .await?;
     push.call(Live::publish).await?;
-    set_live_vendor(Some(vendor));
+    push.owner = Some(set_live_vendor(Some(vendor)));
     if req.audio {
         push.sound = Some(Loopback::start(req.audio_scope(), move |pcm| {
             if let Err(e) = bridge::push_audio(vendor, pcm)
@@ -623,7 +624,7 @@ async fn begin(
             }
         }));
     }
-    Ok(Some(events))
+    Ok(events)
 }
 
 #[cfg(test)]
@@ -801,14 +802,27 @@ mod tests {
         assert_eq!(r.unwrap_err().to_string(), broken().to_string());
     }
 
-    #[tokio::test]
-    async fn release_clears_live_vendor_only_with_live() {
-        set_live_vendor(Some(Vendor::Agora));
-        let mut push = Push::default();
-        release(&mut push).await;
+    #[test]
+    fn release_clears_only_its_own_vendor_when_native_call_owns_live() {
+        let owner = set_live_vendor(Some(Vendor::Agora));
+        let mut unrelated = Push::default();
+        release(&mut unrelated);
         assert_eq!(live_vendor(), Some(Vendor::Agora));
-        set_live_vendor(None);
+        let mut push = Push {
+            owner: Some(owner),
+            ..Push::default()
+        };
+        release(&mut push);
         assert_eq!(live_vendor(), None);
+        let owner = set_live_vendor(Some(Vendor::Agora));
+        let next = set_live_vendor(Some(Vendor::Volc));
+        let mut old = Push {
+            owner: Some(owner),
+            ..Push::default()
+        };
+        release(&mut old);
+        assert_eq!(live_vendor(), Some(Vendor::Volc));
+        clear_live_vendor(next);
     }
 
     #[test]
@@ -822,5 +836,92 @@ mod tests {
         for code in [-1004, -1006, -1009, -1011, -1084, -10003] {
             assert_eq!(room_action(code), RoomAction::End, "{code}");
         }
+    }
+    async fn stopped_control_request(renewal: bool) {
+        use std::sync::Arc;
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted, received) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 2048];
+            assert!(socket.read(&mut buffer).await.unwrap() > 0);
+            accepted.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), socket.read(&mut buffer))
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let (stop, mut stopped) = oneshot::channel();
+        let (control, mut controls) = mpsc::unbounded_channel();
+        let done = tauri::async_runtime::spawn(async move {
+            let operation = async {
+                let reply = match controls.recv().await.unwrap() {
+                    Control::Update(_, reply) if !renewal => reply,
+                    Control::Renew(reply) if renewal => reply,
+                    _ => panic!("unexpected control"),
+                };
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()?
+                    .post(format!("http://{addr}/control"))
+                    .send()
+                    .await?
+                    .bytes()
+                    .await;
+                let _ = reply.send(response.map(|_| ()).map_err(AppError::from));
+                Ok(())
+            };
+            assert!(matches!(
+                super::super::start::until_stopped(&mut stopped, operation).await,
+                Err(AppError::Cancelled)
+            ));
+        });
+        let session = Session {
+            stop: Some(stop),
+            control,
+            done,
+            channel_id: "c".into(),
+            generation: 1,
+        };
+        let held = Arc::new(tokio::sync::Mutex::new(Some(session)));
+        let reply = {
+            let guard = held.lock().await;
+            let session = guard.as_ref().unwrap();
+            if renewal {
+                let (tx, rx) = oneshot::channel();
+                session.control.send(Control::Renew(tx)).unwrap();
+                rx
+            } else {
+                session
+                    .update_request(Tier {
+                        resolution: 720,
+                        frame_rate: 30,
+                        mode: 0,
+                    })
+                    .unwrap()
+            }
+        };
+        received.await.unwrap();
+        let stopped = async {
+            let old = held.lock().await.take().unwrap();
+            old.stop().await;
+        };
+        tokio::time::timeout(Duration::from_secs(1), stopped)
+            .await
+            .unwrap();
+        assert!(reply.await.is_err());
+        assert_eq!(server.await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_stalled_update_without_holding_session_lock() {
+        stopped_control_request(false).await;
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_stalled_renewal() {
+        stopped_control_request(true).await;
     }
 }
