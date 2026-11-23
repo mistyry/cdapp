@@ -1,9 +1,36 @@
-use super::{
-    Ctl, Duration, EndReason, MAX_REBUILDS, Outcome, Phase, Prefs, Sink, VoiceEvent, health, mpsc,
-    offline_ctl,
-};
+use std::time::Duration;
 
-pub(super) async fn supervise<F, Fut>(
+use tokio::sync::mpsc;
+
+use super::event::{EndReason, Phase, VoiceEvent};
+use super::health;
+use super::prefs::{Ctl, Prefs, Sink, offline_ctl};
+
+pub const MAX_REBUILDS: u32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    End(EndReason, Option<String>),
+    Lost(Lost),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub message: String,
+    pub urgent: bool,
+    pub stable: bool,
+}
+
+#[must_use]
+pub fn lost(message: impl Into<String>) -> Outcome {
+    Outcome::Lost(Lost {
+        message: message.into(),
+        urgent: false,
+        stable: false,
+    })
+}
+
+pub async fn supervise<F, Fut>(
     mut ctl: mpsc::UnboundedReceiver<Ctl>,
     sink: &Sink,
     prefs: &Prefs,
@@ -81,9 +108,15 @@ pub(super) async fn supervise<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
-    use crate::kook::voice::testing::*;
-    use crate::kook::voice::*;
+
+    fn recorder() -> (Sink, Arc<Mutex<Vec<VoiceEvent>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        (Arc::new(move |e| l.lock().unwrap().push(e)), log)
+    }
 
     fn phases(log: &Mutex<Vec<VoiceEvent>>) -> Vec<(Phase, Option<EndReason>)> {
         log.lock()

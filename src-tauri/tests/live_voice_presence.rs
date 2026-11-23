@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use cdapp_lib::audio::capture::Source;
 use cdapp_lib::kook::api::Api;
-use cdapp_lib::kook::voice::{MicPrefs, Sink, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{MicPrefs, Sink, VoiceEvent, start_with};
 
 #[tokio::test]
 #[ignore = "需要真实账号"]
@@ -19,7 +19,7 @@ async fn join_hold_leave() {
         VoiceEvent::Joined { peers, .. } => println!("joined peers={}", peers.len()),
         _ => {}
     });
-    let session = VoiceSession::start_with(
+    let session = start_with(
         Api::new(Some(token)).unwrap(),
         channel,
         1,

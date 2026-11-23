@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
@@ -5,8 +6,8 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use super::bridge::{Frame, Vendor, Watch, WatchEvent, WatchParams, WatchSink};
+use super::signaling::ShareSignaling;
 use crate::error::{AppError, AppResult};
-use crate::kook::api::Api;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 const QUEUE: usize = 60;
@@ -265,7 +266,7 @@ type Volume = std::sync::Arc<std::sync::atomic::AtomicU16>;
 impl Session {
     #[must_use]
     pub fn start(
-        api: Api,
+        signaling: Arc<dyn ShareSignaling>,
         req: Request,
         generation: u64,
         state: StateSink,
@@ -282,7 +283,15 @@ impl Session {
         let vol = volume.clone();
         let done = tauri::async_runtime::spawn(async move {
             let r = run(
-                &api, &req, stop_rx, control_rx, &state, out, &vol, voice, rebuilt,
+                signaling.as_ref(),
+                &req,
+                stop_rx,
+                control_rx,
+                &state,
+                out,
+                &vol,
+                voice,
+                rebuilt,
             )
             .await;
             let message = r.err().map(|e| {
@@ -367,7 +376,7 @@ fn forwarder(
 
 #[allow(clippy::too_many_arguments)]
 async fn run(
-    api: &Api,
+    signaling: &dyn ShareSignaling,
     req: &Request,
     mut stop: oneshot::Receiver<()>,
     mut control: mpsc::UnboundedReceiver<Control>,
@@ -386,7 +395,7 @@ async fn run(
         let r = super::start::until_stopped(
             &mut stop,
             watch_once(
-                api,
+                signaling,
                 req,
                 &mut control,
                 state,
@@ -420,7 +429,7 @@ fn own_vendor(live: Option<Vendor>) -> AppResult<Vendor> {
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn watch_once(
-    api: &Api,
+    signaling: &dyn ShareSignaling,
     req: &Request,
     control: &mut mpsc::UnboundedReceiver<Control>,
     state: &StateSink,
@@ -433,9 +442,11 @@ async fn watch_once(
     let cred = if own {
         None
     } else {
-        let c =
-            super::push::until_voice_ends(voice, api.go_live_watch(&req.channel_id, &req.liver))
-                .await?;
+        let c = super::push::until_voice_ends(
+            voice,
+            signaling.start_watch(&req.channel_id, &req.liver),
+        )
+        .await?;
         if c.vendor == Vendor::Agora {
             super::push::until_voice_ends(voice, async {
                 super::agora_sdk::sync().await;
@@ -488,7 +499,7 @@ async fn watch_once(
         let Some(c) = cred else {
             return Watch::own(vendor, sink).map_err(|e| AppError::Other(e.to_string()));
         };
-        let v = c.options;
+        let v = c.credentials;
         Watch::start(
             vendor,
             &WatchParams {
@@ -525,7 +536,7 @@ async fn watch_once(
             tokio::select! {
                 () = &mut *voice => return Err(AppError::Other("已退出语音频道".into())),
                 () = &mut deadline, if !joined => return Err(AppError::Other("进入分享房间超时".into())),
-                _ = refresh.tick() => renew(api, req, held).await?,
+                _ = refresh.tick() => renew(signaling, req, held).await?,
                 Some(()) = seen.recv() => {
                     if waiting && !paused {
                         waiting = false;
@@ -576,7 +587,7 @@ async fn watch_once(
                     Some(WatchEvent::RoomState(code)) if code < 0 => {
                         if code == -1000 || code == -1010 {
                             log::warn!("分享房间报告令牌无效：{code}");
-                            renew(api, req, held).await?;
+                            renew(signaling, req, held).await?;
                         } else {
                             return Err(AppError::Other(format!("分享连接已断开：{code}")));
                         }
@@ -611,7 +622,7 @@ async fn watch_once(
                             retry = check_key_later(retry, tokio::time::Instant::now());
                         }
                     }
-                    Some(WatchEvent::TokenWillExpire) => renew(api, req, held).await?,
+                    Some(WatchEvent::TokenWillExpire) => renew(signaling, req, held).await?,
                     Some(WatchEvent::Stats { kbps, width, height, stalls }) => {
                         state(WatchState::Stats { kbps, width, height, stalls });
                     }
@@ -714,15 +725,22 @@ fn key_interval((own, vendor): (bool, Vendor), why: Why) -> Option<Duration> {
     })
 }
 
-async fn renew(api: &Api, req: &Request, held: &mut Option<Watch>) -> AppResult<()> {
+async fn fetch_watch_token(signaling: &dyn ShareSignaling, req: &Request) -> AppResult<String> {
+    Ok(signaling
+        .refresh_watch(&req.channel_id, &req.liver)
+        .await?
+        .token)
+}
+
+async fn renew(
+    signaling: &dyn ShareSignaling,
+    req: &Request,
+    held: &mut Option<Watch>,
+) -> AppResult<()> {
     if req.own() {
         return Ok(());
     }
-    let token = api
-        .go_live_watch(&req.channel_id, &req.liver)
-        .await?
-        .options
-        .token;
+    let token = fetch_watch_token(signaling, req).await?;
     call(held, move |w| w.token(&token)).await?;
     log::info!("观看令牌已续期");
     Ok(())
@@ -1051,5 +1069,158 @@ mod tests {
         .unwrap();
         assert_eq!(v["kind"], "stats");
         assert_eq!(v["kbps"], 1);
+    }
+
+    #[derive(Default)]
+    struct MockWatchSignaling {
+        calls: std::sync::Mutex<Vec<String>>,
+        start_error: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl ShareSignaling for MockWatchSignaling {
+        async fn start_live(
+            &self,
+            _channel_id: &str,
+            _user_id: &str,
+            _tier: super::super::signaling::Tier,
+            _vendor: Vendor,
+        ) -> AppResult<super::super::signaling::LiveGrant> {
+            Err(AppError::Other("unused".into()))
+        }
+
+        async fn update_live(
+            &self,
+            _channel_id: &str,
+            _user_id: &str,
+            _tier: super::super::signaling::Tier,
+        ) -> AppResult<u64> {
+            Err(AppError::Other("unused".into()))
+        }
+
+        async fn refresh_live(
+            &self,
+            _channel_id: &str,
+            _vendor: Vendor,
+        ) -> AppResult<super::super::signaling::RoomCredentials> {
+            Err(AppError::Other("unused".into()))
+        }
+
+        async fn start_watch(
+            &self,
+            channel_id: &str,
+            liver: &str,
+        ) -> AppResult<super::super::signaling::WatchGrant> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("watch:{channel_id}:{liver}"));
+            if let Some(msg) = &self.start_error {
+                return Err(AppError::Other(msg.clone()));
+            }
+            Ok(super::super::signaling::WatchGrant {
+                vendor: Vendor::Agora,
+                credentials: super::super::signaling::RoomCredentials {
+                    app_id: "app".into(),
+                    channel_name: "room".into(),
+                    token: "watch-tok".into(),
+                },
+            })
+        }
+
+        async fn refresh_watch(
+            &self,
+            channel_id: &str,
+            liver: &str,
+        ) -> AppResult<super::super::signaling::RoomCredentials> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("refresh_watch:{channel_id}:{liver}"));
+            Ok(super::super::signaling::RoomCredentials {
+                app_id: "app".into(),
+                channel_name: "room".into(),
+                token: "watch-renewed".into(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_session_uses_signaling_and_refreshes_token() {
+        let sig = Arc::new(MockWatchSignaling {
+            calls: std::sync::Mutex::new(Vec::new()),
+            start_error: Some("房间未开播".into()),
+        });
+        let req = Request {
+            channel_id: "ch-2".into(),
+            user_id: "u-1".into(),
+            liver: "u-9".into(),
+            volume: 80,
+        };
+        assert_eq!(
+            fetch_watch_token(sig.as_ref(), &req).await.unwrap(),
+            "watch-renewed"
+        );
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::sync::Mutex::new(Some(done_tx));
+        let (_, rebuilt) = tokio::sync::watch::channel((0u64, false));
+        let session = Session::start(
+            sig.clone(),
+            req,
+            1,
+            Arc::new(move |s| {
+                if let WatchState::Ended { message } = s
+                    && let Some(tx) = done_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(message);
+                }
+            }),
+            Box::new(|_| Ok(())),
+            Box::pin(std::future::pending()),
+            rebuilt,
+        );
+        let ended = done_rx.await.unwrap();
+        session.stop().await;
+        assert_eq!(
+            *sig.calls.lock().unwrap(),
+            vec![
+                "refresh_watch:ch-2:u-9".to_owned(),
+                "watch:ch-2:u-9".to_owned(),
+            ]
+        );
+        assert_eq!(ended.as_deref(), Some("房间未开播"));
+    }
+
+    #[tokio::test]
+    async fn own_watch_skips_remote_signaling_when_not_sharing() {
+        let _guard = super::super::push::LIVE_VENDOR_TEST_LOCK.lock().await;
+        let sig = Arc::new(MockWatchSignaling::default());
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::sync::Mutex::new(Some(done_tx));
+        let (_, rebuilt) = tokio::sync::watch::channel((0u64, false));
+        let session = Session::start(
+            sig.clone(),
+            Request {
+                channel_id: "ch-2".into(),
+                user_id: "u-1".into(),
+                liver: "u-1".into(),
+                volume: 100,
+            },
+            1,
+            Arc::new(move |s| {
+                if let WatchState::Ended { message } = s
+                    && let Some(tx) = done_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(message);
+                }
+            }),
+            Box::new(|_| Ok(())),
+            Box::pin(std::future::pending()),
+            rebuilt,
+        );
+        let ended = done_rx.await.unwrap();
+        session.stop().await;
+        assert!(sig.calls.lock().unwrap().is_empty());
+        assert_eq!(ended.as_deref(), Some("没有在屏幕共享"));
     }
 }

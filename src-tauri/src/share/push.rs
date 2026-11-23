@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -6,11 +7,11 @@ use tokio::sync::{mpsc, oneshot};
 use super::bridge::{self, BridgeError, Event, Live, LiveParams, SourceKind, Vendor};
 use super::fit;
 use super::loopback::{Loopback, Scope};
+use super::signaling::{ShareSignaling, Tier};
 use crate::error::{AppError, AppResult};
-use crate::kook::api::Api;
-use crate::kook::golive::Tier;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
+const STOP_REMOTE_TIMEOUT: Duration = Duration::from_secs(3);
 const REFRESH_EVERY: Duration = Duration::from_secs(12 * 3600);
 const VIDEO_CAPTURING: i32 = 1;
 const VIDEO_FAILED: i32 = 3;
@@ -102,6 +103,8 @@ const REBUILD_GRACE: Duration = Duration::from_secs(5);
 pub(super) type Voice = futures_util::future::Fuse<VoiceEnded>;
 
 static LIVE_VENDOR: std::sync::Mutex<(u64, Option<Vendor>)> = std::sync::Mutex::new((0, None));
+#[cfg(test)]
+pub(super) static LIVE_VENDOR_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn set_live_vendor(v: Option<Vendor>) -> u64 {
     if let Ok(mut g) = LIVE_VENDOR.lock() {
@@ -233,8 +236,8 @@ pub struct Session {
 impl Session {
     #[must_use]
     pub fn start(
-        api: Api,
-        req: Request,
+        signaling: Arc<dyn ShareSignaling>,
+        mut req: Request,
         generation: u64,
         sink: Sink,
         voice: VoiceEnded,
@@ -246,10 +249,17 @@ impl Session {
         let done = tauri::async_runtime::spawn(async move {
             let mut push = Push::default();
             let r = run(
-                &api, req, stop_rx, control_rx, &sink, voice, rebuilt, &mut push,
+                signaling.as_ref(),
+                &mut req,
+                stop_rx,
+                control_rx,
+                &sink,
+                voice,
+                rebuilt,
+                &mut push,
             )
             .await;
-            release(&mut push);
+            stop_remote(signaling.as_ref(), &req, &mut push).await;
             let message = r.err().map(|e| {
                 log::warn!("屏幕共享结束：{e}");
                 e.to_string()
@@ -316,6 +326,7 @@ struct Push {
     kbps: u32,
     vendor: Vendor,
     owner: Option<u64>,
+    started: bool,
 }
 
 impl Push {
@@ -359,10 +370,28 @@ fn release(push: &mut Push) {
     super::start::retire((sound, live));
 }
 
+async fn stop_remote(signaling: &dyn ShareSignaling, req: &Request, push: &mut Push) {
+    let started = std::mem::take(&mut push.started);
+    release(push);
+    if !started {
+        return;
+    }
+    match tokio::time::timeout(
+        STOP_REMOTE_TIMEOUT,
+        signaling.stop_live(&req.channel_id, &req.user_id),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::warn!("通知停止屏幕共享失败：{e}"),
+        Err(_) => log::warn!("通知停止屏幕共享超时"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
-    api: &Api,
-    mut req: Request,
+    signaling: &dyn ShareSignaling,
+    req: &mut Request,
     mut stop: oneshot::Receiver<()>,
     mut control: mpsc::UnboundedReceiver<Control>,
     sink: &Sink,
@@ -377,14 +406,18 @@ async fn run(
         resumes.sync(&mut rebuilt);
         let r = super::start::until_stopped(
             &mut stop,
-            until_voice_ends(&mut voice, live(api, &mut req, &mut control, sink, push)),
+            until_voice_ends(&mut voice, live(signaling, req, &mut control, sink, push)),
         )
         .await;
         let Err(e) = r else { return Ok(()) };
         if matches!(e, AppError::Cancelled) {
             return Ok(());
         }
-        release(push);
+        tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(()),
+            () = stop_remote(signaling, req, push) => {}
+        }
         let go = resumes
             .recover(e, &mut rebuilt, &mut voice, &mut stop, |e, n| {
                 log::warn!(
@@ -399,13 +432,13 @@ async fn run(
 }
 
 async fn live(
-    api: &Api,
+    signaling: &dyn ShareSignaling,
     req: &mut Request,
     control: &mut mpsc::UnboundedReceiver<Control>,
     sink: &Sink,
     push: &mut Push,
 ) -> AppResult<()> {
-    let mut events = begin(api, req, push).await?;
+    let mut events = begin(signaling, req, push).await?;
     let (width, height) = push.size;
     log::info!(
         "屏幕共享已发布：{width}x{height} {} 帧 {} kbps",
@@ -425,7 +458,7 @@ async fn live(
             _ = refresh.tick() => true,
             c = control.recv() => match c {
                 Some(Control::Update(tier, reply)) => {
-                    let r = update(api, req, tier, push).await;
+                    let r = update(signaling, req, tier, push).await;
                     if r.is_ok() {
                         let (width, height) = push.size;
                         sink(ShareEvent::Tier {
@@ -440,7 +473,7 @@ async fn live(
                 }
                 #[cfg(any(test, feature = "test-media"))]
                 Some(Control::Renew(reply)) => {
-                    let _ = reply.send(renew(api, req, push).await);
+                    let _ = reply.send(renew(signaling, req, push).await);
                     false
                 }
                 None => std::future::pending().await,
@@ -448,24 +481,45 @@ async fn live(
             e = events.recv() => on_event(e, req, sink, push).await?,
         };
         if renew {
-            self::renew(api, req, push).await?;
+            self::renew(signaling, req, push).await?;
         }
     }
 }
 
-async fn renew(api: &Api, req: &Request, push: &mut Push) -> AppResult<()> {
-    let vendor = push.vendor;
-    let token = api.go_live_refresh(&req.channel_id, vendor).await?.token;
+async fn fetch_renew_token(
+    signaling: &dyn ShareSignaling,
+    req: &Request,
+    vendor: Vendor,
+) -> AppResult<String> {
+    Ok(signaling.refresh_live(&req.channel_id, vendor).await?.token)
+}
+
+async fn renew(signaling: &dyn ShareSignaling, req: &Request, push: &mut Push) -> AppResult<()> {
+    let token = fetch_renew_token(signaling, req, push.vendor).await?;
     push.call(move |l| l.token(&token)).await?;
     log::info!("屏幕共享令牌已续期");
     Ok(())
 }
 
-async fn update(api: &Api, req: &mut Request, tier: Tier, push: &mut Push) -> AppResult<()> {
-    let bitrate = api
-        .go_live_update(&req.channel_id, &req.user_id, tier)
-        .await?;
-    push.kbps = fit::kbps(bitrate);
+async fn fetch_update_kbps(
+    signaling: &dyn ShareSignaling,
+    req: &Request,
+    tier: Tier,
+) -> AppResult<u32> {
+    Ok(fit::kbps(
+        signaling
+            .update_live(&req.channel_id, &req.user_id, tier)
+            .await?,
+    ))
+}
+
+async fn update(
+    signaling: &dyn ShareSignaling,
+    req: &mut Request,
+    tier: Tier,
+    push: &mut Push,
+) -> AppResult<()> {
+    push.kbps = fetch_update_kbps(signaling, req, tier).await?;
     let source = push.read_source(req);
     push.encode(fit::fit(tier.resolution, source), tier.frame_rate)
         .await?;
@@ -538,18 +592,16 @@ async fn on_event(
 }
 
 async fn begin(
-    api: &Api,
+    signaling: &dyn ShareSignaling,
     req: &Request,
     push: &mut Push,
 ) -> AppResult<mpsc::UnboundedReceiver<Event>> {
-    let got = api
-        .go_live(&req.channel_id, &req.user_id, req.tier, req.vendor)
+    let got = signaling
+        .start_live(&req.channel_id, &req.user_id, req.tier, req.vendor)
         .await?;
-    let vendor = Vendor::parse(&got.vendor)
-        .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
-    let cred = got
-        .options
-        .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
+    push.started = true;
+    let vendor = got.vendor;
+    let cred = got.credentials;
     if vendor == Vendor::Agora {
         super::agora_sdk::sync().await;
         if !super::agora_sdk::ready() {
@@ -804,6 +856,7 @@ mod tests {
 
     #[test]
     fn release_clears_only_its_own_vendor_when_native_call_owns_live() {
+        let _guard = LIVE_VENDOR_TEST_LOCK.blocking_lock();
         let owner = set_live_vendor(Some(Vendor::Agora));
         let mut unrelated = Push::default();
         release(&mut unrelated);
@@ -923,5 +976,285 @@ mod tests {
     #[tokio::test]
     async fn stop_interrupts_stalled_renewal() {
         stopped_control_request(true).await;
+    }
+
+    #[derive(Default)]
+    struct MockSignaling {
+        calls: std::sync::Mutex<Vec<String>>,
+        start_error: Option<String>,
+        stop_entered: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        hang_stop: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl ShareSignaling for MockSignaling {
+        async fn start_live(
+            &self,
+            channel_id: &str,
+            user_id: &str,
+            tier: Tier,
+            vendor: Vendor,
+        ) -> AppResult<super::super::signaling::LiveGrant> {
+            self.calls.lock().unwrap().push(format!(
+                "start:{channel_id}:{user_id}:{}p{}:{vendor:?}",
+                tier.resolution, tier.frame_rate
+            ));
+            if let Some(msg) = &self.start_error {
+                return Err(AppError::Other(msg.clone()));
+            }
+            Ok(super::super::signaling::LiveGrant {
+                vendor,
+                max_bitrate: 3_200_000,
+                credentials: super::super::signaling::RoomCredentials {
+                    app_id: "app".into(),
+                    channel_name: "room".into(),
+                    token: "tok".into(),
+                },
+            })
+        }
+
+        async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64> {
+            self.calls.lock().unwrap().push(format!(
+                "update:{channel_id}:{user_id}:{}p{}",
+                tier.resolution, tier.frame_rate
+            ));
+            Ok(4_500_000)
+        }
+
+        async fn refresh_live(
+            &self,
+            channel_id: &str,
+            vendor: Vendor,
+        ) -> AppResult<super::super::signaling::RoomCredentials> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("refresh:{channel_id}:{vendor:?}"));
+            Ok(super::super::signaling::RoomCredentials {
+                app_id: "app".into(),
+                channel_name: "room".into(),
+                token: "renewed-token".into(),
+            })
+        }
+
+        async fn stop_live(&self, channel_id: &str, user_id: &str) -> AppResult<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("stop:{channel_id}:{user_id}"));
+            if let Some(tx) = self.stop_entered.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if self.hang_stop {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+
+        async fn start_watch(
+            &self,
+            _channel_id: &str,
+            _liver: &str,
+        ) -> AppResult<super::super::signaling::WatchGrant> {
+            Err(AppError::Other("unused".into()))
+        }
+
+        async fn refresh_watch(
+            &self,
+            _channel_id: &str,
+            _liver: &str,
+        ) -> AppResult<super::super::signaling::RoomCredentials> {
+            Err(AppError::Other("unused".into()))
+        }
+    }
+
+    fn sample_request() -> Request {
+        Request {
+            channel_id: "ch-9".into(),
+            user_id: "u-7".into(),
+            source_kind: SourceKind::Screen,
+            source_id: 1,
+            source_pid: 0,
+            tier: Tier {
+                resolution: 1080,
+                frame_rate: 30,
+                mode: 0,
+            },
+            audio: false,
+            vendor: Vendor::Agora,
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_signaling_drives_push_update_refresh_and_stop() {
+        let sig = Arc::new(MockSignaling::default());
+        let req = sample_request();
+        let tier = Tier {
+            resolution: 720,
+            frame_rate: 60,
+            mode: 0,
+        };
+        assert_eq!(
+            fetch_update_kbps(sig.as_ref(), &req, tier).await.unwrap(),
+            4500
+        );
+        assert_eq!(
+            fetch_renew_token(sig.as_ref(), &req, Vendor::Agora)
+                .await
+                .unwrap(),
+            "renewed-token"
+        );
+
+        let mut unstarted = Push::default();
+        stop_remote(sig.as_ref(), &req, &mut unstarted).await;
+        let mut started = Push {
+            started: true,
+            ..Push::default()
+        };
+        stop_remote(sig.as_ref(), &req, &mut started).await;
+        assert!(!started.started);
+        stop_remote(sig.as_ref(), &req, &mut started).await;
+
+        assert_eq!(
+            *sig.calls.lock().unwrap(),
+            vec![
+                "update:ch-9:u-7:720p60".to_owned(),
+                "refresh:ch-9:Agora".to_owned(),
+                "stop:ch-9:u-7".to_owned(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn push_session_uses_signaling_and_skips_stop_live_on_start_error() {
+        let sig = Arc::new(MockSignaling {
+            start_error: Some("档位不可用".into()),
+            ..MockSignaling::default()
+        });
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::sync::Mutex::new(Some(done_tx));
+        let (_, rebuilt) = tokio::sync::watch::channel((0u64, false));
+        let session = Session::start(
+            sig.clone(),
+            sample_request(),
+            1,
+            Arc::new(move |e| {
+                if let ShareEvent::Ended { message } = e
+                    && let Some(tx) = done_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(message);
+                }
+            }),
+            Box::pin(std::future::pending()),
+            rebuilt,
+        );
+        let ended = done_rx.await.unwrap();
+        session.stop().await;
+        assert_eq!(
+            *sig.calls.lock().unwrap(),
+            vec!["start:ch-9:u-7:1080p30:Agora".to_owned()]
+        );
+        assert_eq!(ended.as_deref(), Some("档位不可用"));
+    }
+
+    #[tokio::test]
+    async fn push_session_calls_stop_live_once_when_native_start_fails_after_start_live() {
+        let sig = Arc::new(MockSignaling::default());
+        let mut req = sample_request();
+        req.vendor = Vendor::Volc;
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::sync::Mutex::new(Some(done_tx));
+        let (_, rebuilt) = tokio::sync::watch::channel((0u64, false));
+        let session = Session::start(
+            sig.clone(),
+            req,
+            1,
+            Arc::new(move |e| {
+                if let ShareEvent::Ended { message } = e
+                    && let Some(tx) = done_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(message);
+                }
+            }),
+            Box::pin(std::future::pending()),
+            rebuilt,
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        session.stop().await;
+        assert_eq!(
+            *sig.calls.lock().unwrap(),
+            vec![
+                "start:ch-9:u-7:1080p30:Volc".to_owned(),
+                "stop:ch-9:u-7".to_owned(),
+            ]
+        );
+        assert_eq!(ended.as_deref(), Some("屏幕共享线程未启动"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_remote_times_out_when_stop_live_hangs() {
+        let sig = Arc::new(MockSignaling {
+            hang_stop: true,
+            ..MockSignaling::default()
+        });
+        let req = sample_request();
+        let mut push = Push {
+            started: true,
+            ..Push::default()
+        };
+        let t = tokio::time::Instant::now();
+        stop_remote(sig.as_ref(), &req, &mut push).await;
+        assert!(!push.started);
+        assert!(t.elapsed() >= STOP_REMOTE_TIMEOUT);
+        assert_eq!(*sig.calls.lock().unwrap(), vec!["stop:ch-9:u-7".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_stalled_stop_live_on_error_exit() {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let sig = Arc::new(MockSignaling {
+            stop_entered: std::sync::Mutex::new(Some(entered_tx)),
+            hang_stop: true,
+            ..MockSignaling::default()
+        });
+        let mut req = sample_request();
+        req.vendor = Vendor::Volc;
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = std::sync::Mutex::new(Some(done_tx));
+        let (_, rebuilt) = tokio::sync::watch::channel((0u64, false));
+        let session = Session::start(
+            sig.clone(),
+            req,
+            1,
+            Arc::new(move |e| {
+                if let ShareEvent::Ended { message } = e
+                    && let Some(tx) = done_tx.lock().unwrap().take()
+                {
+                    let _ = tx.send(message);
+                }
+            }),
+            Box::pin(std::future::pending()),
+            rebuilt,
+        );
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let t = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), session.stop())
+            .await
+            .unwrap();
+        assert!(t.elapsed() < STOP_REMOTE_TIMEOUT);
+        assert_eq!(done_rx.await.unwrap(), None);
+        assert_eq!(
+            *sig.calls.lock().unwrap(),
+            vec![
+                "start:ch-9:u-7:1080p30:Volc".to_owned(),
+                "stop:ch-9:u-7".to_owned(),
+            ]
+        );
     }
 }

@@ -1,7 +1,7 @@
 use super::{
     Api, AppError, AppResult, Capture, Ctl, EndReason, Inbound, JoinParams, MEDIA_CLOSE_TIMEOUT,
-    Media, MediaEvent, Outcome, Peer, Playback, Prefs, REMOTE_QUEUE, RemotePacket, Signal, Sink,
-    Value, VoiceEvent, failed_join, json, mpsc, offline_ctl, prefs_get, run, sdp,
+    Media, MediaEvent, Outcome, Playback, Prefs, REMOTE_QUEUE, RemotePacket, Signal, Sink, Value,
+    VoiceEvent, failed_join, json, mpsc, offline_ctl, parse_peer, prefs_get, run, sdp,
 };
 
 #[derive(Default)]
@@ -101,7 +101,7 @@ pub(super) async fn join(
         .await?;
     let me = init
         .get("peer")
-        .and_then(Peer::parse)
+        .and_then(parse_peer)
         .ok_or_else(|| AppError::Format("initSpeaking 响应缺少 peer".into()))?;
     let say = me.permission_say;
     let me_id = me.id.clone();
@@ -114,7 +114,7 @@ pub(super) async fn join(
     let peers = init
         .get("peers")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Peer::parse).collect())
+        .map(|a| a.iter().filter_map(parse_peer).collect())
         .unwrap_or_default();
     media
         .set_send_answer(sdp::send_answer(&params.send, &media.offer().mid)?)

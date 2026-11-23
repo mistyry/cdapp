@@ -4,7 +4,7 @@ use std::time::Duration;
 use cdapp_lib::audio::capture::{Source, live_captures};
 use cdapp_lib::audio::mic::MicStatus;
 use cdapp_lib::kook::api::Api;
-use cdapp_lib::kook::voice::{EndReason, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{EndReason, MicPrefs, Phase, Sink, VoiceEvent, start_with};
 
 type Log = Arc<Mutex<Vec<(std::time::Instant, VoiceEvent)>>>;
 
@@ -76,7 +76,7 @@ async fn push_mute_resume_leave() {
     let sink: Sink = Arc::new(move |e| l.lock().unwrap().push((std::time::Instant::now(), e)));
     let api = Api::new(Some(token)).unwrap();
     let t0 = std::time::Instant::now();
-    let session = VoiceSession::start_with(
+    let session = start_with(
         api,
         channel,
         1,

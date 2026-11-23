@@ -211,7 +211,7 @@ fn pushes_primary_screen() {
             agora::log(&dir.join("sdklog").join("agorasdk.log")).unwrap();
         }
         let session = Session::start(
-            api,
+            Arc::new(api),
             Request {
                 channel_id: env("CDAPP_LIVE_VOICE"),
                 user_id: env("CDAPP_LIVE_USER"),

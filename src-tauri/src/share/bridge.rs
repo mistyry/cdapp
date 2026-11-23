@@ -517,7 +517,7 @@ pub struct WatchParams<'a> {
     pub volume: u16,
 }
 
-pub use crate::kook::golive::Vendor;
+pub use super::signaling::Vendor;
 
 pub struct Watch {
     sink: *mut WatchSink,

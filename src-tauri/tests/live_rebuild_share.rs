@@ -7,7 +7,7 @@ use cdapp_lib::audio::capture::Source;
 use cdapp_lib::audio::output::Sink as Out;
 use cdapp_lib::kook::api::Api;
 use cdapp_lib::kook::golive::{Tier, Vendor};
-use cdapp_lib::kook::voice::{Fault, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{Fault, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession, start_with};
 use cdapp_lib::share::bridge::{SourceKind, volc};
 use cdapp_lib::share::push::{Request, Session, ShareEvent};
 use cdapp_lib::share::volc_sdk::{self, Status};
@@ -77,7 +77,7 @@ fn party(
     });
     let g = cdapp_lib::audio::dsp::Gain::default();
     g.set(gain);
-    let s = VoiceSession::start_with(
+    let s = start_with(
         Api::new(Some(token.to_owned())).unwrap(),
         channel.to_owned(),
         1,
@@ -131,7 +131,7 @@ fn quiet_call_with_share_does_not_rebuild() {
             .unwrap();
         let ended = a.ended();
         let share = Session::start(
-            api,
+            Arc::new(api),
             Request {
                 channel_id: channel.clone(),
                 user_id: user,
@@ -207,7 +207,7 @@ fn watch_survives_voice_rebuild() {
             }
             l.lock().unwrap().push(e);
         });
-        let voice = VoiceSession::start_with(
+        let voice = start_with(
             Api::new(Some(token.clone())).unwrap(),
             channel.clone(),
             1,
@@ -232,7 +232,7 @@ fn watch_survives_voice_rebuild() {
         let fr = frames.clone();
         let ended = voice.ended();
         let watch = Watch::start(
-            Api::new(Some(token.clone())).unwrap(),
+            Arc::new(Api::new(Some(token.clone())).unwrap()),
             WatchRequest {
                 channel_id: channel,
                 user_id: user,
@@ -318,7 +318,7 @@ fn share_survives_voice_rebuild() {
             }
             l.lock().unwrap().push(e);
         });
-        let voice = VoiceSession::start_with(
+        let voice = start_with(
             Api::new(Some(token.clone())).unwrap(),
             channel.clone(),
             1,
@@ -353,7 +353,7 @@ fn share_survives_voice_rebuild() {
         });
         let ended = voice.ended();
         let share = Session::start(
-            api,
+            Arc::new(api),
             Request {
                 channel_id: channel.clone(),
                 user_id: user.clone(),

@@ -1,25 +1,4 @@
-use super::{AppError, DisconnectKind, EndReason};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Outcome {
-    End(EndReason, Option<String>),
-    Lost(Lost),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Lost {
-    pub(super) message: String,
-    pub(super) urgent: bool,
-    pub(super) stable: bool,
-}
-
-pub(super) fn lost(message: impl Into<String>) -> Outcome {
-    Outcome::Lost(Lost {
-        message: message.into(),
-        urgent: false,
-        stable: false,
-    })
-}
+use super::{AppError, DisconnectKind, EndReason, Outcome, lost};
 
 pub(super) fn join_error(e: &AppError) -> Outcome {
     match e {
@@ -79,7 +58,6 @@ mod tests {
             Outcome::End(EndReason::Password, None)
         ));
     }
-    use crate::kook::voice::*;
 
     #[test]
     fn lost_with_recorded_disconnect_does_not_rebuild() {

@@ -5,7 +5,7 @@ use cdapp_lib::audio::capture::Source;
 use cdapp_lib::audio::denoise::{Denoise, Mode};
 use cdapp_lib::audio::output::Sink as Out;
 use cdapp_lib::kook::api::Api;
-use cdapp_lib::kook::voice::{MicPrefs, Phase, Sink, Tap, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{MicPrefs, Phase, Sink, Tap, VoiceEvent, VoiceSession, start_with};
 
 type Log = Arc<Mutex<Vec<VoiceEvent>>>;
 
@@ -21,10 +21,7 @@ fn start(token: &str, channel: &str, prefs: MicPrefs) -> (VoiceSession, Log) {
     let l = log.clone();
     let sink: Sink = Arc::new(move |e| l.lock().unwrap().push(e));
     let api = Api::new(Some(token.to_owned())).unwrap();
-    (
-        VoiceSession::start_with(api, channel.to_owned(), 1, sink, prefs),
-        log,
-    )
+    (start_with(api, channel.to_owned(), 1, sink, prefs), log)
 }
 
 async fn connected(log: &Log) -> bool {

@@ -1,38 +1,18 @@
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::api::Api;
 use crate::error::{AppError, AppResult};
+pub use crate::share::signaling::{
+    LiveGrant, RoomCredentials, ShareSignaling, Tier, Vendor, WatchGrant,
+};
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolcOptions {
-    pub app_id: String,
-    pub channel_name: String,
-    pub token: String,
-}
-
-impl std::fmt::Debug for VolcOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VolcOptions")
-            .field("app_id", &self.app_id)
-            .field("channel_name", &self.channel_name)
-            .finish_non_exhaustive()
-    }
-}
+pub type VolcOptions = RoomCredentials;
 
 #[derive(Debug, Clone)]
 pub struct Live {
     pub vendor: String,
     pub max_bitrate: u64,
     pub options: Option<VolcOptions>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tier {
-    pub resolution: u32,
-    pub frame_rate: u32,
-    pub mode: u8,
 }
 
 fn options_key(vendor: &str) -> &'static str {
@@ -76,24 +56,6 @@ fn parse_options(v: &Value, key: &str) -> AppResult<Option<VolcOptions>> {
 pub struct Watch {
     pub vendor: Vendor,
     pub options: VolcOptions,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Vendor {
-    #[default]
-    Volc,
-    Agora,
-}
-
-impl Vendor {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "volc" => Some(Self::Volc),
-            "agora" => Some(Self::Agora),
-            _ => None,
-        }
-    }
 }
 
 fn parse_watch(v: &Value) -> AppResult<Watch> {
@@ -234,6 +196,49 @@ impl Api {
             )
             .await?;
         parse_refresh(&v, vendor)
+    }
+}
+
+#[async_trait::async_trait]
+impl ShareSignaling for Api {
+    async fn start_live(
+        &self,
+        channel_id: &str,
+        user_id: &str,
+        tier: Tier,
+        vendor: Vendor,
+    ) -> AppResult<LiveGrant> {
+        let got = self.go_live(channel_id, user_id, tier, vendor).await?;
+        let vendor = Vendor::parse(&got.vendor)
+            .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
+        let credentials = got
+            .options
+            .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
+        Ok(LiveGrant {
+            vendor,
+            max_bitrate: got.max_bitrate,
+            credentials,
+        })
+    }
+
+    async fn update_live(&self, channel_id: &str, user_id: &str, tier: Tier) -> AppResult<u64> {
+        self.go_live_update(channel_id, user_id, tier).await
+    }
+
+    async fn refresh_live(&self, channel_id: &str, vendor: Vendor) -> AppResult<RoomCredentials> {
+        self.go_live_refresh(channel_id, vendor).await
+    }
+
+    async fn start_watch(&self, channel_id: &str, liver: &str) -> AppResult<WatchGrant> {
+        let got = self.go_live_watch(channel_id, liver).await?;
+        Ok(WatchGrant {
+            vendor: got.vendor,
+            credentials: got.options,
+        })
+    }
+
+    async fn refresh_watch(&self, channel_id: &str, liver: &str) -> AppResult<RoomCredentials> {
+        Ok(self.go_live_watch(channel_id, liver).await?.options)
     }
 }
 

@@ -6,7 +6,7 @@ use tokio::sync::watch;
 use crate::error::{AppError, AppResult};
 use crate::kook::api::Api;
 use crate::kook::auth;
-use crate::kook::voice::VoiceSession;
+use crate::voice::VoiceSession;
 
 mod dm;
 mod gateway;
@@ -114,6 +114,14 @@ impl VoiceSlot {
 }
 
 impl VoiceSlot {
+    #[must_use]
+    pub(crate) fn active_platform(&self) -> crate::platform::Platform {
+        self.session
+            .as_ref()
+            .filter(|s| !s.is_finished())
+            .map_or(crate::platform::Platform::default(), |s| s.platform)
+    }
+
     pub fn admit_join(&mut self, request: u64) -> bool {
         if request <= self.latest {
             return false;
@@ -157,7 +165,7 @@ impl VoiceSlot {
 #[derive(Default)]
 pub struct VoiceState(pub tokio::sync::Mutex<VoiceSlot>);
 
-fn api(state: &State<'_, Mutex<AppState>>) -> AppResult<Api> {
+pub(crate) fn api_from(state: &Mutex<AppState>) -> AppResult<Api> {
     let token = state
         .lock()
         .map_err(|_| AppError::Other("状态锁损坏".into()))?
@@ -167,7 +175,11 @@ fn api(state: &State<'_, Mutex<AppState>>) -> AppResult<Api> {
     Api::new(Some(token))
 }
 
-fn lock(state: &Mutex<AppState>) -> AppResult<std::sync::MutexGuard<'_, AppState>> {
+fn api(state: &State<'_, Mutex<AppState>>) -> AppResult<Api> {
+    api_from(state.inner())
+}
+
+pub(crate) fn lock(state: &Mutex<AppState>) -> AppResult<std::sync::MutexGuard<'_, AppState>> {
     state
         .lock()
         .map_err(|_| AppError::Other("状态锁损坏".into()))
@@ -183,7 +195,7 @@ fn reset(s: &mut AppState) {
     };
 }
 
-fn expire(state: &Mutex<AppState>, token: &str) -> bool {
+pub(crate) fn expire(state: &Mutex<AppState>, token: &str) -> bool {
     let Ok(mut s) = state.lock() else {
         return false;
     };
@@ -197,18 +209,26 @@ fn expire(state: &Mutex<AppState>, token: &str) -> bool {
     true
 }
 
+pub(crate) async fn with_api_mutex<T, F, Fut>(state: &Mutex<AppState>, f: F) -> AppResult<T>
+where
+    F: FnOnce(Api) -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    let api = api_from(state)?;
+    let token = api.token().unwrap_or_default().to_owned();
+    let r = f(api).await;
+    if matches!(r, Err(AppError::Unauthorized(_))) {
+        expire(state, &token);
+    }
+    r
+}
+
 async fn with_api<T, F, Fut>(state: &State<'_, Mutex<AppState>>, f: F) -> AppResult<T>
 where
     F: FnOnce(Api) -> Fut,
     Fut: Future<Output = AppResult<T>>,
 {
-    let api = api(state)?;
-    let token = api.token().unwrap_or_default().to_owned();
-    let r = f(api).await;
-    if matches!(r, Err(AppError::Unauthorized(_))) {
-        expire(state.inner(), &token);
-    }
-    r
+    with_api_mutex(state.inner(), f).await
 }
 
 fn note(state: &Mutex<AppState>, token: &str, f: impl FnOnce(&mut crate::kook::gate::Gate)) {
@@ -220,7 +240,7 @@ fn note(state: &Mutex<AppState>, token: &str, f: impl FnOnce(&mut crate::kook::g
     }
 }
 
-fn token_of(state: &Mutex<AppState>) -> AppResult<String> {
+pub(crate) fn token_of(state: &Mutex<AppState>) -> AppResult<String> {
     lock(state)?.token.clone().ok_or(AppError::NotLoggedIn)
 }
 
@@ -259,7 +279,7 @@ async fn ensure_basis(state: &Mutex<AppState>, api: &Api, channel_id: &str) -> A
     Ok(())
 }
 
-async fn check_loaded(
+pub(crate) async fn check_loaded(
     state: &Mutex<AppState>,
     api: &Api,
     channel_id: &str,
@@ -378,5 +398,35 @@ mod tests {
         let pending = slot.test_generation;
         slot.reset_account();
         assert_ne!(slot.test_generation, pending);
+    }
+
+    #[tokio::test]
+    async fn active_platform_tracks_live_session() {
+        let mut slot = VoiceSlot::default();
+        assert_eq!(slot.active_platform(), crate::platform::Platform::Kook);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let session = crate::voice::VoiceSession::spawn(
+            crate::platform::Platform::Oopz,
+            "c".into(),
+            1,
+            std::sync::Arc::new(|_| {}),
+            crate::voice::MicPrefs::default(),
+            |_ctl, _sink, _prefs| async move {
+                let _ = done_rx.await;
+            },
+        );
+        let ended = session.ended();
+        slot.session = Some(session);
+        assert_eq!(slot.active_platform(), crate::platform::Platform::Oopz);
+        done_tx.send(()).unwrap();
+        ended.wait().await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while slot.session.as_ref().is_some_and(|s| !s.is_finished()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(slot.active_platform(), crate::platform::Platform::Kook);
     }
 }

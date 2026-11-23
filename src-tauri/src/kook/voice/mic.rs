@@ -1,6 +1,7 @@
 use super::{
-    AppResult, Capture, CaptureEvent, DEVICE_RETRY, Instant, MicAction, MicCtl, MicStatus,
-    PeerPatch, Prefs, Signal, Sink, Value, VoiceEvent, json, mpsc, oneshot, peer, prefs_get,
+    AppResult, AudioUplink, Capture, CaptureEvent, DEVICE_RETRY, Instant, MicAction, MicCtl,
+    MicStatus, Prefs, Signal, Sink, Value, VoiceEvent, json, mpsc, oneshot, parse_peer_patch,
+    prefs_get,
 };
 
 pub(super) type ProducerOp = (bool, Option<oneshot::Sender<AppResult<()>>>);
@@ -40,7 +41,7 @@ pub(super) fn own_say(method: &str, data: &Value, me: &str) -> Option<bool> {
     if method != "peerInfoChanged" && method != "peerPermissionChanged" {
         return None;
     }
-    PeerPatch::parse(data)
+    parse_peer_patch(data)
         .filter(|p| p.id == me)
         .and_then(|p| p.permission_say)
 }
@@ -51,7 +52,7 @@ pub(super) struct MicRun<'a> {
     pub(super) sink: &'a Sink,
     pub(super) producer: mpsc::UnboundedSender<ProducerOp>,
     pub(super) events: mpsc::UnboundedSender<CaptureEvent>,
-    pub(super) uplink: peer::Uplink,
+    pub(super) uplink: AudioUplink,
     pub(super) epoch: u64,
     pub(super) device: Option<String>,
     pub(super) failed_at: Option<Instant>,

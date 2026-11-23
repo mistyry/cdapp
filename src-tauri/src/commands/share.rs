@@ -33,11 +33,11 @@ mod win {
     use serde::{Deserialize, Serialize};
     use tauri::{AppHandle, Emitter, State};
 
-    use super::super::{AppState, VoiceState, api, lock};
+    use super::super::{AppState, VoiceState};
     use crate::error::{AppError, AppResult};
-    use crate::kook::golive::Tier;
     use crate::share::bridge::{self, Source, SourceKind, volc};
     use crate::share::push::{Request, Session, ShareEvent, Sink};
+    use crate::share::signaling::Tier;
 
     #[derive(Default)]
     pub struct ShareSlot {
@@ -134,38 +134,21 @@ mod win {
         ready()?;
         let source_id =
             bridge::parse_id(&params.source_id).map_err(|e| AppError::Other(e.to_string()))?;
-        let api = api(&state)?;
-        super::super::check_loaded(
-            &state,
-            &api,
-            &params.channel_id,
-            crate::kook::gate::Need::Connect,
-        )
-        .await?;
-        let (me, guild) = {
-            let s = lock(&state)?;
-            let me = s.gate.me.clone().ok_or(AppError::NotLoggedIn)?;
-            let guild = s
-                .gate
-                .guild_of(&params.channel_id)
-                .ok_or_else(|| AppError::Other("尚未取得频道信息".into()))?
-                .to_owned();
-            (me, guild)
-        };
-        let (voice_ended, rebuilt) = {
+        let (platform, voice_ended, rebuilt) = {
             let slot = voice.0.lock().await;
             match slot
                 .session
                 .as_ref()
                 .filter(|s| s.channel_id == params.channel_id && !s.is_finished())
             {
-                Some(s) => (s.ended(), s.rebuilt()),
+                Some(s) => (s.platform, s.ended(), s.rebuilt()),
                 None => return Err(AppError::Other("请先加入该语音频道".into())),
             }
         };
-        let vendor = api.golive_vendor(&guild, &params.channel_id, &me).await?;
-        let vendor = crate::kook::golive::Vendor::parse(&vendor)
-            .ok_or_else(|| AppError::Other("当前账号分配的分享服务暂不支持".into()))?;
+        let prepared = platform
+            .backend()
+            .prepare_share(&state, &params.channel_id)
+            .await?;
         let mut slot = share.0.lock().await;
         if let Some(old) = slot.session.take() {
             old.stop().await;
@@ -178,10 +161,10 @@ mod win {
             }
         });
         slot.session = Some(Session::start(
-            api,
+            prepared.signaling,
             Request {
                 channel_id: params.channel_id,
-                user_id: me,
+                user_id: prepared.user_id,
                 source_kind: params.source_kind,
                 source_id,
                 source_pid: params.source_pid,
@@ -191,7 +174,7 @@ mod win {
                     mode: 0,
                 },
                 audio: params.audio,
-                vendor,
+                vendor: prepared.vendor,
             },
             generation,
             sink,
@@ -283,21 +266,21 @@ mod win {
     ) -> AppResult<u64> {
         use crate::share::watch::{Request, Session, StateSink};
         ready()?;
-        let api = api(&state)?;
-        super::super::check_loaded(&state, &api, &channel_id, crate::kook::gate::Need::Connect)
-            .await?;
-        let me = lock(&state)?.gate.me.clone().ok_or(AppError::NotLoggedIn)?;
-        let (voice_ended, rebuilt) = {
+        let (platform, voice_ended, rebuilt) = {
             let slot = voice.0.lock().await;
             match slot
                 .session
                 .as_ref()
                 .filter(|s| s.channel_id == channel_id && !s.is_finished())
             {
-                Some(s) => (s.ended(), s.rebuilt()),
+                Some(s) => (s.platform, s.ended(), s.rebuilt()),
                 None => return Err(AppError::Other("请先加入该语音频道".into())),
             }
         };
+        let prepared = platform
+            .backend()
+            .prepare_watch(&state, &channel_id)
+            .await?;
         let mut slot = watch.0.lock().await;
         if let Some(old) = slot.session.take() {
             old.stop().await;
@@ -322,10 +305,10 @@ mod win {
         });
         log::info!("开始观看屏幕共享");
         slot.session = Some(Session::start(
-            api,
+            prepared.signaling,
             Request {
                 channel_id,
-                user_id: me,
+                user_id: prepared.user_id,
                 liver,
                 volume: volume.min(crate::audio::mixer::MAX_VOLUME),
             },

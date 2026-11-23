@@ -4,7 +4,9 @@ use std::time::Duration;
 use cdapp_lib::audio::capture::Source;
 use cdapp_lib::audio::output::Sink as Out;
 use cdapp_lib::kook::api::Api;
-use cdapp_lib::kook::voice::{EndReason, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{
+    EndReason, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession, start_with,
+};
 
 type Log = Arc<Mutex<Vec<VoiceEvent>>>;
 
@@ -20,7 +22,7 @@ fn join(token: &str, channel: &str) -> (VoiceSession, Log) {
     let l = log.clone();
     let sink: Sink = Arc::new(move |e| l.lock().unwrap().push(e));
     let api = Api::new(Some(token.to_owned())).unwrap();
-    let s = VoiceSession::start_with(
+    let s = start_with(
         api,
         channel.to_owned(),
         1,

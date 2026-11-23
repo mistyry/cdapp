@@ -76,7 +76,7 @@ fn watches_live_share() {
         });
         let (end_voice, voice_end) = tokio::sync::oneshot::channel::<()>();
         let session = Session::start(
-            Api::new(Some(env("CDAPP_LIVE_TOKEN"))).unwrap(),
+            Arc::new(Api::new(Some(env("CDAPP_LIVE_TOKEN"))).unwrap()),
             Request {
                 channel_id: env("CDAPP_LIVE_VOICE"),
                 user_id: env("CDAPP_LIVE_USER"),

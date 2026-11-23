@@ -3,16 +3,16 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
-use super::{AppState, VoiceState, api, check_loaded, expire, lock};
+use super::{AppState, VoiceState};
 use crate::audio::capture::{InputDevice, Source};
 use crate::audio::output::{self, Deafen, OutputDevice};
 use crate::error::{AppError, AppResult};
-use crate::kook::gate::Need;
-use crate::kook::voice::{EndReason, MicPrefs, Sink, VoiceEvent, VoiceSession};
+use crate::platform::Platform;
+use crate::voice::{EndReason, MicPrefs, Sink, VoiceControl, VoiceEvent};
 
 #[tauri::command]
 pub async fn golive_allowed(state: State<'_, Mutex<AppState>>) -> AppResult<bool> {
-    api(&state)?.golive_owned().await
+    Platform::default().backend().golive_allowed(&state).await
 }
 
 #[tauri::command]
@@ -51,9 +51,10 @@ pub async fn voice_join(
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<u64> {
-    let api = api(&state)?;
-    check_loaded(&state, &api, &channel_id, Need::Connect).await?;
-    let token = api.token().unwrap_or_default().to_owned();
+    let prepared = Platform::default()
+        .backend()
+        .prepare_voice_join(&state, &channel_id)
+        .await?;
     let old = {
         let mut slot = voice.0.lock().await;
         if !slot.admit_join(request) {
@@ -72,15 +73,13 @@ pub async fn voice_join(
     if slot.latest != request {
         return Err(AppError::Cancelled);
     }
-    if lock(&state)?.token.as_deref() != Some(token.as_str()) {
-        return Err(AppError::NotLoggedIn);
-    }
+    prepared.still_valid(&state)?;
     slot.generation += 1;
     let generation = slot.generation;
     slot.talk.set(!slot.push_to_talk);
     let channel = channel_id.clone();
+    let on_unauthorized = prepared.unauthorized_handler(app.clone());
     let sink: Sink = Arc::new(move |event: VoiceEvent| {
-        use tauri::Manager;
         let unauthorized = matches!(
             event,
             VoiceEvent::State {
@@ -100,8 +99,8 @@ pub async fn voice_join(
         if let Err(e) = app.emit("voice://event", payload) {
             log::warn!("事件广播失败：{e}");
         }
-        if unauthorized && expire(&app.state::<Mutex<AppState>>(), &token) {
-            let _ = app.emit("session://expired", message);
+        if unauthorized {
+            on_unauthorized(message);
         }
     });
     let JoinAudio {
@@ -126,14 +125,10 @@ pub async fn voice_join(
     };
     crate::audio::denoise::retry_kook();
     let peers_denoised = !slot.denoised.is_empty();
-    if (slot.denoise.on() || peers_denoised)
-        && slot.denoise.mode() == crate::audio::denoise::Mode::Kook
-    {
-        spawn_license(api.clone());
+    if slot.denoise.on() || peers_denoised {
+        prepared.prefetch_denoise_license(slot.denoise.mode());
     }
-    slot.session = Some(VoiceSession::start_with(
-        api, channel_id, generation, sink, mic,
-    ));
+    slot.session = Some(prepared.start(channel_id, generation, sink, mic));
     Ok(generation)
 }
 
@@ -211,10 +206,7 @@ pub async fn voice_set_mic(
     control.pause(paused).await
 }
 
-async fn control(
-    voice: &State<'_, VoiceState>,
-    generation: u64,
-) -> AppResult<crate::kook::voice::VoiceControl> {
+async fn control(voice: &State<'_, VoiceState>, generation: u64) -> AppResult<VoiceControl> {
     match &voice.0.lock().await.session {
         Some(s) if s.generation == generation && !s.is_finished() => Ok(s.control()),
         _ => Err(AppError::Other("语音已断开".into())),
@@ -294,10 +286,11 @@ pub async fn voice_set_peer_denoise(
     if let Some(s) = slot.session.as_ref().filter(|s| !s.is_finished()) {
         s.control().set_peer_denoise(user_id, on);
     }
-    let kook = on && slot.denoise.mode() == crate::audio::denoise::Mode::Kook;
+    let platform = slot.active_platform();
+    let mode = slot.denoise.mode();
     drop(slot);
-    if kook && let Ok(a) = api(&state) {
-        spawn_license(a);
+    if on {
+        platform.backend().prefetch_denoise_license(&state, mode);
     }
     Ok(())
 }
@@ -325,24 +318,14 @@ pub async fn voice_set_gain(percent: u16, voice: State<'_, VoiceState>) -> AppRe
     Ok(slot.gain.percent())
 }
 
-fn spawn_license(api: crate::kook::api::Api) {
-    if crate::audio::denoise::has_license() {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::kook::denoise_asset::ensure_license(&api).await {
-            log::warn!("降噪许可获取失败：{e}");
-        }
-    });
-}
-
-async fn need_license(state: &State<'_, Mutex<AppState>>, voice: &State<'_, VoiceState>) {
+async fn need_license(
+    platform: Platform,
+    state: &State<'_, Mutex<AppState>>,
+    voice: &State<'_, VoiceState>,
+) {
     let d = voice.0.lock().await.denoise.clone();
-    if d.on()
-        && d.mode() == crate::audio::denoise::Mode::Kook
-        && let Ok(a) = api(state)
-    {
-        spawn_license(a);
+    if d.on() {
+        platform.backend().prefetch_denoise_license(state, d.mode());
     }
 }
 
@@ -365,12 +348,18 @@ pub async fn voice_set_denoise(
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let mode = match mode {
-        Some(m) => m,
-        None => voice.0.lock().await.denoise.mode(),
+    let (platform, mode) = {
+        let slot = voice.0.lock().await;
+        (
+            slot.active_platform(),
+            mode.unwrap_or_else(|| slot.denoise.mode()),
+        )
     };
-    if on && mode == crate::audio::denoise::Mode::Kook {
-        crate::kook::denoise_asset::ensure_license(&api(&state)?).await?;
+    if on {
+        platform
+            .backend()
+            .ensure_denoise_license(&state, mode)
+            .await?;
     }
     let slot = voice.0.lock().await;
     crate::audio::denoise::retry_kook();
@@ -470,8 +459,9 @@ pub async fn mic_test(
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let token = if on {
-        Some(super::token_of(&state)?)
+    let platform = Platform::default();
+    let guard = if on {
+        Some(platform.backend().capture_account_guard(&state)?)
     } else {
         None
     };
@@ -484,12 +474,14 @@ pub async fn mic_test(
         slot.test_generation
     };
     if on {
-        need_license(&state, &voice).await;
+        need_license(platform, &state, &voice).await;
         let mut slot = voice.0.lock().await;
         if generation != slot.test_generation {
             return Ok(());
         }
-        if lock(&state)?.token != token {
+        if let Some(guard) = guard
+            && !guard.matches(&state)?
+        {
             return Err(AppError::Cancelled);
         }
         if slot.session.as_ref().is_some_and(|s| !s.is_finished()) {

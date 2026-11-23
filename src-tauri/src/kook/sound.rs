@@ -111,7 +111,7 @@ pub fn local_name(url: &str) -> Option<String> {
 
 #[must_use]
 pub fn system_file(name: &str) -> Option<PathBuf> {
-    crate::storage::cache_file(&format!("sounds/system/{name}"))
+    crate::audio::effect::system_file(name)
 }
 
 #[must_use]

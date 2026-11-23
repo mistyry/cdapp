@@ -1,10 +1,10 @@
 #[cfg(any(test, feature = "test-media"))]
 use super::Fault;
 use super::{
-    CONNECT_TIMEOUT, CaptureEvent, Ctl, DisconnectKind, DownStats, EndReason, HEALTH_TICK, Health,
-    Inbound, Instant, Leg, LinkMeter, Live, Lost, Media, MediaEvent, MicCtl, MicRun, Outcome,
-    OutputEvent, PcState, Phase, Play, Prefs, ProducerDone, Room, SPEAK_EVERY, SPEAK_TICK,
-    STATS_EVERY, Signal, Sink, Slots, SystemTime, Throttle, UpStats, Value, VoiceEvent,
+    Arc, AudioUplink, CONNECT_TIMEOUT, CaptureEvent, Ctl, DisconnectKind, DownStats, EndReason,
+    HEALTH_TICK, Health, Inbound, Instant, Leg, LinkMeter, Live, Lost, Media, MediaEvent, MicCtl,
+    MicRun, Outcome, OutputEvent, PcState, Phase, Play, Prefs, ProducerDone, Room, SPEAK_EVERY,
+    SPEAK_TICK, STATS_EVERY, Signal, Sink, Slots, SystemTime, Throttle, UpStats, Value, VoiceEvent,
     closed_outcome, deafen_prefs, headset_queue, health, json, lost, mpsc, mute_prefs, new_mixer,
     own_say, prefs_get, producer_queue, settle_lost,
 };
@@ -48,7 +48,7 @@ pub(super) async fn run(
         sink,
         producer: producer_queue(signal, live.producer_id.clone(), done_tx),
         events: cap_tx,
-        uplink,
+        uplink: AudioUplink::Opus(Arc::new(uplink)),
         epoch: 0,
         device: None,
         failed_at: None,

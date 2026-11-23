@@ -1,6 +1,6 @@
 use super::{
-    AppResult, Arc, Consumer, DownStats, HashMap, JoinParams, Mixer, Mutex, Peer, PeerPatch, Sink,
-    UpStats, Value, VoiceEvent, health, id_of, sdp,
+    AppResult, Arc, Consumer, DownStats, HashMap, JoinParams, Mixer, Mutex, PeerPatch, Sink,
+    UpStats, Value, VoiceEvent, health, id_of, parse_peer, parse_peer_patch, sdp,
 };
 
 #[derive(Default)]
@@ -152,7 +152,7 @@ impl Room {
         };
         match method {
             "newPeer" => {
-                if let Some(p) = Peer::parse(data) {
+                if let Some(p) = parse_peer(data) {
                     sink(VoiceEvent::PeerJoined { peer: p });
                 }
             }
@@ -163,7 +163,7 @@ impl Room {
                 }
             }
             "peerInfoChanged" | "peerPermissionChanged" => {
-                if let Some(p) = PeerPatch::parse(data) {
+                if let Some(p) = parse_peer_patch(data) {
                     sink(VoiceEvent::PeerChanged { patch: p });
                 }
             }
@@ -225,6 +225,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kook::voice::health::Quality;
     use crate::kook::voice::testing::*;
     use crate::kook::voice::*;
 

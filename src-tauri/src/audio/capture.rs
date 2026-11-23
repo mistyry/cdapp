@@ -15,7 +15,39 @@ use super::dsp::{
     Bounded, FRAME_MS, Framer, Gain, RATE, Resampler, ZeroProbe, audio_level, meter, mixdown,
 };
 use super::mic::MicStatus;
-use crate::kook::voice::peer::Uplink;
+
+#[async_trait::async_trait]
+pub trait OpusUplink: Send + Sync {
+    /// # Errors
+    ///
+    /// 发送编码帧失败时返回错误。
+    async fn write_opus(
+        &self,
+        frame: Bytes,
+        duration: Duration,
+        level: u8,
+        skipped: u16,
+    ) -> Result<(), String>;
+}
+
+pub trait PcmUplink: Send + Sync {
+    /// # Errors
+    ///
+    /// 发送原始音频帧失败时返回错误。
+    fn write_pcm(
+        &self,
+        pcm: &[i16],
+        duration: Duration,
+        level: u8,
+        skipped: u16,
+    ) -> Result<(), String>;
+}
+
+#[derive(Clone)]
+pub enum AudioUplink {
+    Opus(Arc<dyn OpusUplink>),
+    Pcm(Arc<dyn PcmUplink>),
+}
 
 pub const QUEUE_FRAMES: usize = 5;
 const ZERO_WINDOW: usize = RATE as usize * 3 / 2;
@@ -176,7 +208,7 @@ impl Capture {
         source: Source,
         gain: Gain,
         denoise: Denoise,
-        uplink: Uplink,
+        uplink: AudioUplink,
         talk: Talk,
         epoch: u64,
         events: mpsc::UnboundedSender<CaptureEvent>,
@@ -275,7 +307,20 @@ impl Capture {
 
 async fn pump(
     frames: Frames,
-    uplink: Uplink,
+    uplink: AudioUplink,
+    talk: Talk,
+    epoch: u64,
+    events: mpsc::UnboundedSender<CaptureEvent>,
+) -> u64 {
+    match uplink {
+        AudioUplink::Opus(uplink) => pump_opus(frames, uplink, talk, epoch, events).await,
+        AudioUplink::Pcm(uplink) => pump_pcm(frames, uplink, talk, epoch, events).await,
+    }
+}
+
+async fn pump_opus(
+    frames: Frames,
+    uplink: Arc<dyn OpusUplink>,
     talk: Talk,
     epoch: u64,
     events: mpsc::UnboundedSender<CaptureEvent>,
@@ -296,6 +341,7 @@ async fn pump(
     };
     let mut out = vec![0u8; 4000];
     let (mut reported, mut sent, mut n) = (0u64, 0u64, 0u32);
+    let duration = Duration::from_millis(u64::from(FRAME_MS));
     loop {
         frames.ready.notified().await;
         while let Some((pcm, dropped)) = frames.pop(&mut reported) {
@@ -314,7 +360,7 @@ async fn pump(
             if let Err(e) = uplink
                 .write_opus(
                     Bytes::copy_from_slice(&out[..len]),
-                    Duration::from_millis(u64::from(FRAME_MS)),
+                    duration,
                     level,
                     skipped,
                 )
@@ -323,6 +369,37 @@ async fn pump(
                 log::debug!("音频发送失败：{e}");
             } else {
                 sent += 1;
+            }
+            n = n.wrapping_add(1);
+            if n % METER_EVERY == 0 {
+                let _ = events.send(CaptureEvent::Level {
+                    epoch,
+                    level: meter(level),
+                });
+            }
+        }
+    }
+}
+
+async fn pump_pcm(
+    frames: Frames,
+    uplink: Arc<dyn PcmUplink>,
+    talk: Talk,
+    epoch: u64,
+    events: mpsc::UnboundedSender<CaptureEvent>,
+) -> u64 {
+    let (mut reported, mut n) = (0u64, 0u32);
+    let duration = Duration::from_millis(u64::from(FRAME_MS));
+    loop {
+        frames.ready.notified().await;
+        while let Some((pcm, dropped)) = frames.pop(&mut reported) {
+            if !talk.open() {
+                continue;
+            }
+            let level = audio_level(&pcm);
+            let skipped = u16::try_from(dropped).unwrap_or(u16::MAX);
+            if let Err(e) = uplink.write_pcm(&pcm, duration, level, skipped) {
+                log::debug!("音频发送失败：{e}");
             }
             n = n.wrapping_add(1);
             if n % METER_EVERY == 0 {
@@ -826,5 +903,262 @@ mod tests {
         let mut reported = 0;
         assert_eq!(f.pop(&mut reported), Some((vec![2, 2], 2)));
         assert_eq!(f.pop(&mut reported), Some((vec![3, 3], 0)));
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn tone_frame(amp: f32) -> Vec<i16> {
+        (0..FRAME_SAMPLES)
+            .map(|i| ((i as f32 * 0.0576).sin() * amp) as i16)
+            .collect()
+    }
+
+    type OpusFrame = (Bytes, Duration, u8, u16);
+    type PcmFrame = (Vec<i16>, Duration, u8, u16);
+
+    #[derive(Default)]
+    struct MockOpus {
+        frames: Mutex<Vec<OpusFrame>>,
+        fail: AtomicBool,
+        notify: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl OpusUplink for MockOpus {
+        async fn write_opus(
+            &self,
+            frame: Bytes,
+            duration: Duration,
+            level: u8,
+            skipped: u16,
+        ) -> Result<(), String> {
+            self.frames
+                .lock()
+                .unwrap()
+                .push((frame, duration, level, skipped));
+            self.notify.notify_waiters();
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("send failed".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockPcm {
+        frames: Mutex<Vec<PcmFrame>>,
+        fail: AtomicBool,
+        notify: Notify,
+    }
+
+    impl PcmUplink for MockPcm {
+        fn write_pcm(
+            &self,
+            pcm: &[i16],
+            duration: Duration,
+            level: u8,
+            skipped: u16,
+        ) -> Result<(), String> {
+            self.frames
+                .lock()
+                .unwrap()
+                .push((pcm.to_vec(), duration, level, skipped));
+            self.notify.notify_waiters();
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("pcm send failed".into());
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn opus_uplink_gates_encodes_meters_and_reports_failures() {
+        let frames = Frames::new();
+        let uplink = Arc::new(MockOpus::default());
+        let talk = Talk::default();
+        talk.set(false);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(pump(
+            frames.clone(),
+            AudioUplink::Opus(uplink.clone()),
+            talk.clone(),
+            3,
+            tx,
+        ));
+
+        let loud = tone_frame(8000.0);
+        frames.push(vec![loud.clone()]);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(uplink.frames.lock().unwrap().is_empty());
+        assert!(rx.try_recv().is_err());
+
+        talk.set(true);
+        let want_level = audio_level(&loud);
+        frames.push(vec![
+            loud.clone(),
+            loud.clone(),
+            loud.clone(),
+            loud.clone(),
+            loud.clone(),
+            loud.clone(),
+        ]);
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ev,
+            CaptureEvent::Level {
+                epoch: 3,
+                level: meter(want_level),
+            }
+        );
+
+        let sent = uplink.frames.lock().unwrap().clone();
+        assert!(sent.len() >= 4);
+        assert_eq!(sent[0].1, Duration::from_millis(u64::from(FRAME_MS)));
+        assert_eq!(sent[0].2, want_level);
+        assert_eq!(sent[0].3, 1);
+        let mut dec = opus::Decoder::new(RATE, opus::Channels::Mono).unwrap();
+        let mut decoded = vec![0i16; 5760];
+        assert_eq!(
+            dec.decode(&sent[0].0, &mut decoded, false).unwrap(),
+            FRAME_SAMPLES
+        );
+
+        uplink.fail.store(true, Ordering::SeqCst);
+        let before = uplink.frames.lock().unwrap().len();
+        frames.push(vec![loud.clone()]);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while uplink.frames.lock().unwrap().len() == before {
+                uplink.notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        frames.push(vec![vec![0i16; 10]]);
+        let failed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let ev = rx.recv().await.unwrap();
+                if matches!(ev, CaptureEvent::Failed { .. }) {
+                    break ev;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            failed,
+            CaptureEvent::Failed {
+                epoch: 3,
+                status: MicStatus::Error,
+                ..
+            }
+        ));
+        let ok_count = handle.await.unwrap();
+        assert_eq!(ok_count, 5);
+    }
+
+    #[tokio::test]
+    async fn pcm_uplink_gates_passes_raw_pcm_meters_and_tolerates_send_errors() {
+        let frames = Frames::new();
+        let uplink = Arc::new(MockPcm::default());
+        let talk = Talk::default();
+        talk.set(false);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(pump(
+            frames.clone(),
+            AudioUplink::Pcm(uplink.clone()),
+            talk.clone(),
+            9,
+            tx,
+        ));
+
+        let sample = tone_frame(10_000.0);
+        frames.push(vec![sample.clone()]);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(uplink.frames.lock().unwrap().is_empty());
+
+        talk.set(true);
+        let want_level = audio_level(&sample);
+        frames.push(vec![
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+        ]);
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ev,
+            CaptureEvent::Level {
+                epoch: 9,
+                level: meter(want_level),
+            }
+        );
+
+        let sent = uplink.frames.lock().unwrap().clone();
+        assert!(sent.len() >= 4);
+        assert_eq!(sent[0].0, sample);
+        assert_eq!(sent[0].1, Duration::from_millis(u64::from(FRAME_MS)));
+        assert_eq!(sent[0].2, want_level);
+        assert_eq!(sent[0].3, 2);
+
+        uplink.fail.store(true, Ordering::SeqCst);
+        let before = uplink.frames.lock().unwrap().len();
+        frames.push(vec![
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+            sample.clone(),
+        ]);
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ev,
+            CaptureEvent::Level {
+                epoch: 9,
+                level: meter(want_level),
+            }
+        );
+        assert!(uplink.frames.lock().unwrap().len() >= before + 3);
+        handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn capture_start_runs_pcm_uplink_with_tone_source() {
+        let uplink = Arc::new(MockPcm::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cap = Capture::start(
+            Source::Tone(440.0),
+            Gain::default(),
+            Denoise::default(),
+            AudioUplink::Pcm(uplink.clone()),
+            Talk::default(),
+            4,
+            tx,
+        );
+        let started = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(started, CaptureEvent::Started { epoch: 4, .. }));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while uplink.frames.lock().unwrap().is_empty() {
+                uplink.notify.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        let first = uplink.frames.lock().unwrap()[0].0.clone();
+        assert_eq!(first.len(), FRAME_SAMPLES);
+        cap.stop().await;
     }
 }

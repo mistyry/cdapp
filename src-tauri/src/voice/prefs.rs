@@ -1,6 +1,13 @@
-use super::{
-    AppResult, Arc, Deafen, HashMap, MicStatus, Mutex, Source, VoiceEvent, oneshot, output,
-};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::oneshot;
+
+use super::event::VoiceEvent;
+use crate::audio::capture::Source;
+use crate::audio::mic::MicStatus;
+use crate::audio::output::{self, Deafen};
+use crate::error::AppResult;
 
 #[cfg(any(test, feature = "test-media"))]
 pub type Tap = Arc<Mutex<Vec<f32>>>;
@@ -15,7 +22,7 @@ pub struct MicPrefs {
     pub deafen: Deafen,
     pub output: output::Sink,
     pub volumes: HashMap<String, u16>,
-    pub denoised: std::collections::HashSet<String>,
+    pub denoised: HashSet<String>,
     pub master: u16,
     pub password: Option<String>,
     #[cfg(any(test, feature = "test-media"))]
@@ -35,7 +42,7 @@ impl Default for MicPrefs {
             deafen: Deafen::default(),
             output: output::Sink::Device(None),
             volumes: HashMap::new(),
-            denoised: std::collections::HashSet::new(),
+            denoised: HashSet::new(),
             master: 100,
             password: None,
             #[cfg(any(test, feature = "test-media"))]
@@ -46,15 +53,16 @@ impl Default for MicPrefs {
     }
 }
 
-pub(super) type Prefs = Arc<Mutex<MicPrefs>>;
+pub type Prefs = Arc<Mutex<MicPrefs>>;
 
-pub(super) fn prefs_get(p: &Prefs) -> MicPrefs {
+#[must_use]
+pub fn prefs_get(p: &Prefs) -> MicPrefs {
     p.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 pub type Sink = Arc<dyn Fn(VoiceEvent) + Send + Sync>;
 
-pub(super) enum Ctl {
+pub enum Ctl {
     Leave,
     Mute(bool, oneshot::Sender<AppResult<()>>),
     Source(Source),
@@ -76,7 +84,8 @@ pub enum Fault {
     FailJoin,
 }
 
-pub(super) fn output_event(
+#[must_use]
+pub fn output_event(
     deafened: bool,
     active: bool,
     device: Option<String>,
@@ -90,7 +99,7 @@ pub(super) fn output_event(
     }
 }
 
-pub(super) fn deafen_prefs(prefs: &Prefs, on: bool) -> Option<bool> {
+pub fn deafen_prefs(prefs: &Prefs, on: bool) -> Option<bool> {
     let mut p = prefs.lock().ok()?;
     let muted = p.muted;
     let change = p.deafen.set(on, muted);
@@ -100,14 +109,14 @@ pub(super) fn deafen_prefs(prefs: &Prefs, on: bool) -> Option<bool> {
     change
 }
 
-pub(super) fn mute_prefs(prefs: &Prefs, muted: bool) -> bool {
+pub fn mute_prefs(prefs: &Prefs, muted: bool) -> bool {
     prefs.lock().is_ok_and(|mut p| {
         p.muted = muted;
         p.deafen.on_mic(muted)
     })
 }
 
-pub(super) fn offline_ctl(c: Ctl, sink: &Sink, prefs: &Prefs) {
+pub fn offline_ctl(c: Ctl, sink: &Sink, prefs: &Prefs) {
     match c {
         Ctl::Mute(muted, tx) => {
             if mute_prefs(prefs, muted) {

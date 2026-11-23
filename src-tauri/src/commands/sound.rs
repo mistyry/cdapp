@@ -3,7 +3,6 @@ use tauri::State;
 use super::VoiceState;
 use crate::audio::effect;
 use crate::error::{AppError, AppResult};
-use crate::kook::sound;
 
 const EFFECTS: &[(u8, &str)] = &[
     (1, "user-join.mp3"),
@@ -41,9 +40,10 @@ pub async fn effect_play(
     preview: Option<bool>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let (device, volume, off) = {
+    let (platform, device, volume, off) = {
         let slot = voice.0.lock().await;
         (
+            slot.active_platform(),
             slot.output.clone(),
             slot.effect_volume,
             slot.effects_off.clone(),
@@ -54,7 +54,10 @@ pub async fn effect_play(
     } else {
         resolve(id, &off)
     };
-    let Some(path) = id.and_then(file_of).and_then(sound::system_file) else {
+    let Some(path) = id
+        .and_then(file_of)
+        .and_then(|name| platform.backend().system_sound_file(name))
+    else {
         return Ok(());
     };
     if !path.is_file() {
@@ -66,9 +69,10 @@ pub async fn effect_play(
 
 #[tauri::command]
 pub async fn effect_play_item(item: u64, voice: State<'_, VoiceState>) -> AppResult<()> {
-    let (device, volume, off) = {
+    let (platform, device, volume, off) = {
         let slot = voice.0.lock().await;
         (
+            slot.active_platform(),
             slot.output.clone(),
             slot.effect_volume,
             slot.effects_off.clone(),
@@ -77,10 +81,9 @@ pub async fn effect_play_item(item: u64, voice: State<'_, VoiceState>) -> AppRes
     if resolve(USER_JOIN, &off).is_none() {
         return Ok(());
     }
-    let api = crate::kook::api::Api::new(None)?;
-    let path = match sound::item_sound(&api, item).await {
+    let path = match platform.backend().item_sound_file(item).await? {
         Some(p) => Some(p),
-        None => file_of(USER_JOIN).and_then(sound::system_file),
+        None => file_of(USER_JOIN).and_then(|name| platform.backend().system_sound_file(name)),
     };
     if let Some(path) = path.filter(|p| p.is_file()) {
         effect::play(&path, device, f32::from(volume) / 100.0);

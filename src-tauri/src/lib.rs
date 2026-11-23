@@ -10,10 +10,11 @@ mod hotkey;
 pub mod kook;
 #[cfg(windows)]
 mod pipsize;
-#[cfg(windows)]
+pub mod platform;
 pub mod share;
 pub mod storage;
 mod theme;
+pub mod voice;
 mod window_state;
 #[cfg(windows)]
 mod winfocus;

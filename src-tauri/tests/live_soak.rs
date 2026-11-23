@@ -7,7 +7,9 @@ use cdapp_lib::audio::capture::{
 use cdapp_lib::audio::output::{Sink as Out, live_outputs};
 use cdapp_lib::kook::api::Api;
 use cdapp_lib::kook::voice::health::{DownStats, Quality, STABLE_AFTER, UpStats};
-use cdapp_lib::kook::voice::{EndReason, Fault, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession};
+use cdapp_lib::kook::voice::{
+    EndReason, Fault, MicPrefs, Phase, Sink, VoiceEvent, VoiceSession, start_with,
+};
 
 type Log = Arc<Mutex<Vec<(f64, VoiceEvent)>>>;
 
@@ -82,7 +84,7 @@ fn start(token: &str, channel: &str, tone: f32, mark: f32) -> Party {
     let l = log.clone();
     let sink: Sink = Arc::new(move |e| l.lock().unwrap().push((now_ms(), e)));
     let api = Api::new(Some(token.to_owned())).unwrap();
-    let session = VoiceSession::start_with(
+    let session = start_with(
         api,
         channel.to_owned(),
         1,

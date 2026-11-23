@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +19,11 @@ use super::dsp::Resampler;
 const MAX_SECONDS: u32 = 10;
 const MAX_PLAYING: usize = 4;
 const STOP_POLL: Duration = Duration::from_millis(20);
+
+#[must_use]
+pub fn system_file(name: &str) -> Option<PathBuf> {
+    crate::storage::cache_file(&format!("sounds/system/{name}"))
+}
 
 /// # Errors
 ///

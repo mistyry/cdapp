@@ -238,6 +238,21 @@ impl Uplink {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::audio::capture::OpusUplink for Uplink {
+    async fn write_opus(
+        &self,
+        frame: Bytes,
+        duration: Duration,
+        level: u8,
+        skipped: u16,
+    ) -> Result<(), String> {
+        self.write_opus(frame, duration, level, skipped)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 pub struct Media {
     send: Arc<dyn PeerConnection>,
     recv: Arc<dyn PeerConnection>,
