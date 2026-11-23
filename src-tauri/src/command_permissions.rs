@@ -57,6 +57,7 @@ fn application_acl_is_enabled_for_every_registered_command() {
 fn pip_cannot_call_account_storage_or_media_control_commands() {
     let acl = resolve();
     let pip: BTreeSet<_> = [
+        "theme_preferences",
         "watch_key_frame",
         "watch_pip_current",
         "watch_pip_ratio",

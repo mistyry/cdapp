@@ -8,7 +8,8 @@
           "watch_pip_current",
           "watch_key_frame",
           "watch_pip_ratio",
-          "watch_redirect"
+          "watch_redirect",
+          "theme_preferences"
         ]
       }
     }

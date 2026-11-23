@@ -124,7 +124,6 @@ pub fn init(window: &WebviewWindow) {
             let _ = window.maximize();
         }
     }
-    let _ = window.show();
     track(window);
 }
 

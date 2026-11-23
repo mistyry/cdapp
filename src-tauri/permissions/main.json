@@ -102,7 +102,9 @@
           "hotkey_bind",
           "hotkey_reload",
           "hotkey_suspend",
-          "hotkey_held"
+          "hotkey_held",
+          "theme_preferences",
+          "set_theme_mode"
         ]
       }
     }

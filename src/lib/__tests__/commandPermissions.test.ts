@@ -13,17 +13,18 @@ test("所有注册命令都受应用权限清单约束", () => {
   expect(read("src-tauri/build.rs")).toContain('AppManifest::new().permissions_path_pattern("./permissions/*.json")');
 });
 
-test("悬浮窗仅允许解码画面需要的四个应用命令", () => {
-  expect(commands("pip").sort()).toEqual(["watch_key_frame", "watch_pip_current", "watch_pip_ratio", "watch_redirect"]);
+test("悬浮窗仅允许解码画面与读取主题的应用命令", () => {
+  expect(commands("pip").sort()).toEqual(["theme_preferences", "watch_key_frame", "watch_pip_current", "watch_pip_ratio", "watch_redirect"]);
   const view = read("src/components/layout/PipView.tsx");
   const used = [...view.matchAll(/api\.(\w+)\(/g)].map((m) => m[1]!.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()));
-  expect([...new Set(used)].sort()).toEqual(commands("pip").sort());
+  expect([...new Set([...used, "theme_preferences"])].sort()).toEqual(commands("pip").sort());
   for (const [file, window, permission] of [["default", "main", "main-commands"], ["pip", "pip", "pip-commands"]]) {
     const capability = json("src-tauri/capabilities/" + file + ".json");
     expect(capability.windows).toEqual([window]);
     expect(capability.remote).toBeUndefined();
     expect(capability.permissions.filter((p: string) => p.endsWith("-commands"))).toEqual([permission]);
   }
+  expect(commands("pip")).not.toContain("set_theme_mode");
   expect(commands("main")).not.toContain("watch_pip_current");
   expect(commands("main")).not.toContain("watch_pip_ratio");
 });

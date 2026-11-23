@@ -23,6 +23,9 @@ async function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions
   }
 }
 
+export type ThemeMode = "light" | "dark" | "system";
+export type ThemeSnapshot = { mode: ThemeMode; revision: number };
+
 export type InputDevice = { id: string; name: string; default: boolean };
 export type AudioPrefs = { input: string | null; output: string | null; gain: number; master: number; effectVolume: number; effectsOff: number[]; muted: boolean; deafened: boolean; denoise?: boolean; denoiseMode?: DenoiseMode; pushToTalk?: boolean };
 export type DenoiseMode = "kook" | "rnnoise";
@@ -102,6 +105,8 @@ export type HotkeyEntry = { action: string; keys: string } & (
 );
 
 export const api = {
+  themePreferences: () => invoke<ThemeSnapshot>("theme_preferences"),
+  setThemeMode: (mode: ThemeMode) => invoke<ThemeSnapshot>("set_theme_mode", { mode }),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   storageRelocate: (path: string) => invoke<void>("storage_relocate", { path }),
   storageSwitch: (path: string | null) => invoke<void>("storage_switch", { path }),

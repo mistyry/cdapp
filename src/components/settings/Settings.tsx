@@ -1,5 +1,5 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { HardDrive, Keyboard, LogOut, Mic, User, X } from "lucide-solid";
+import { HardDrive, Keyboard, LogOut, Mic, Palette, User, X } from "lucide-solid";
 import { logout, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
@@ -10,11 +10,13 @@ import StorageSettings from "./StorageSettings";
 import HotkeySettings from "./HotkeySettings";
 import { Note, Row, Section, Select, Slider, Switch } from "./parts";
 import type { DenoiseMode } from "../../lib/api";
+import { setThemeMode, themeError, themeMode, type ThemeMode } from "../../stores/theme";
 
-type Page = "account" | "voice" | "hotkey" | "storage";
+type Page = "account" | "voice" | "appearance" | "hotkey" | "storage";
 const PAGES: { id: Page; name: string; group: string; icon: () => JSX.Element }[] = [
   { id: "account", name: "账号设置", group: "个人设置", icon: () => <User size={18} /> },
   { id: "voice", name: "语音设置", group: "个人设置", icon: () => <Mic size={18} /> },
+  { id: "appearance", name: "外观", group: "应用设置", icon: () => <Palette size={18} /> },
   { id: "hotkey", name: "快捷键", group: "应用设置", icon: () => <Keyboard size={18} /> },
   { id: "storage", name: "数据存储", group: "应用设置", icon: () => <HardDrive size={18} /> },
 ];
@@ -94,6 +96,7 @@ export default function Settings() {
           <p class="st-identity">cdapp 非官方 KOOK 客户端</p>
           <Show when={ui.settings === "account"}><AccountSettings onLogout={() => setConfirming(true)} /></Show>
           <Show when={ui.settings === "voice"}><VoiceSettings /></Show>
+          <Show when={ui.settings === "appearance"}><AppearanceSettings /></Show>
           <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>
           <Show when={ui.settings === "storage"}><StorageSettings /></Show>
         </div>
@@ -134,6 +137,20 @@ function AccountSettings(p: { onLogout: () => void }) {
         </>
       )}
     </Show>
+  );
+}
+
+function AppearanceSettings() {
+  return (
+    <Section title="主题" notes={<Show when={themeError()}>{(message) => <Note warn>{message()}</Note>}</Show>}>
+      <Row label="颜色模式" for="st-theme">
+        <Select id="st-theme" label="颜色模式" value={themeMode()} onChange={(mode) => void setThemeMode(mode as ThemeMode)}>
+          <option value="light">亮色</option>
+          <option value="dark">暗色</option>
+          <option value="system">跟随系统</option>
+        </Select>
+      </Row>
+    </Section>
   );
 }
 

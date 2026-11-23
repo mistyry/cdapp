@@ -13,6 +13,7 @@ mod pipsize;
 #[cfg(windows)]
 pub mod share;
 pub mod storage;
+mod theme;
 mod window_state;
 #[cfg(windows)]
 mod winfocus;
@@ -112,6 +113,7 @@ pub fn run() {
                 let data = app.path().app_data_dir()?;
                 storage::init(&app.path().app_config_dir()?, &data, &data);
             }
+            theme::init(app.handle());
             let slot = commands::VoiceSlot::from_prefs(&audio::store::load());
             commands::watch_denoise(app.handle(), &slot.denoise);
             app.manage(VoiceState(tokio::sync::Mutex::new(slot)));
@@ -161,6 +163,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::restore_session,
             commands::storage_info,
+            commands::theme_preferences,
+            commands::set_theme_mode,
             commands::storage_relocate,
             commands::storage_switch,
             commands::account_state,

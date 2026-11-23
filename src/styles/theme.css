@@ -21,31 +21,51 @@
   --c-float: #fbfcfd;
   --c-surface: #f7f8fa;
   --c-strong: rgba(46, 48, 58, 0.87);
+  --c-danger-text: #f04747;
+  --c-danger-label: #ff4d42;
+  --c-tooltip: rgba(46, 48, 58, 0.92);
+  --c-tooltip-soft: rgba(46, 48, 58, 0.9);
+  --c-tooltip-text: #fff;
+  --c-overlay: rgba(0, 0, 0, 0.6);
+  --c-boot: #45a6f7;
+  --c-boot-text: #fff;
+  --shadow-menu: 0 4px 16px rgba(15, 23, 42, 0.12);
+  --shadow-volume: 0 4px 16px rgba(15, 23, 42, 0.14);
   --shadow: 0 2px 12px rgba(30, 41, 59, 0.12), 0 0 0 1px rgba(30, 41, 59, 0.06);
   --squircle: path("M 0 24 C 0 2.55 2.55 0 24 0 C 45.45 0 48 2.55 48 24 C 48 45.45 45.45 48 24 48 C 2.55 48 0 45.45 0 24");
   --font: "PingFang SC", "Microsoft YaHei New", "Microsoft Yahei", "Microsoft JhengHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --c-app: #17181a;
-  --c-app-solid: #17181a;
-  --c-panel: rgba(225, 235, 255, 0.07);
-  --c-fill: rgba(225, 235, 255, 0.09);
-  --c-hover: rgba(255, 255, 255, 0.06);
-  --c-line: rgba(255, 255, 255, 0.06);
-  --c-avatar: rgba(187, 190, 196, 0.2);
-  --c-text: #e6eaf0;
-  --c-text-2: rgba(230, 234, 240, 0.64);
-  --c-text-3: rgba(230, 234, 240, 0.4);
-  --c-placeholder: rgba(255, 255, 255, 0.3);
-  --c-brand-text: #6dbaf9;
-  --c-float: #35373d;
-  --c-surface: #25262a;
-  --c-strong: rgba(255, 255, 255, 0.87);
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+  --c-app: #171b22;
+  --c-app-solid: #171b22;
+  --c-panel: #222832;
+  --c-fill: rgba(178, 196, 222, 0.1);
+  --c-hover: rgba(178, 196, 222, 0.065);
+  --c-line: rgba(178, 196, 222, 0.16);
+  --c-avatar: rgba(178, 196, 222, 0.16);
+  --c-text: #e5eaf2;
+  --c-text-2: #b5c1d1;
+  --c-text-3: #9ca9bb;
+  --c-placeholder: #99a5b7;
+  --c-brand-text: #79c3ff;
+  --c-float: #2c3440;
+  --c-surface: #222832;
+  --c-strong: #f1f5fa;
+  --c-danger-text: #ff827a;
+  --c-danger-label: #ff827a;
+  --c-tooltip: #3a4658;
+  --c-tooltip-soft: #3a4658;
+  --c-tooltip-text: #f1f5fa;
+  --c-overlay: rgba(0, 0, 0, 0.68);
+  --c-boot: #171b22;
+  --c-boot-text: #e5eaf2;
+  --shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
+  --shadow-volume: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
 }
 :root[data-backdrop] { --c-app: rgba(232, 235, 240, 0.5); }
-:root[data-backdrop][data-theme="dark"] { --c-app: rgba(23, 24, 26, 0.5); }
+:root[data-backdrop][data-theme="dark"] { --c-app: rgba(23, 27, 34, 0.72); }
 
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }

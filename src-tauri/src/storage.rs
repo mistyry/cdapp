@@ -217,6 +217,10 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
     data_file("config", name)
 }
 
+pub(crate) fn read_config(name: &str) -> Option<Vec<u8>> {
+    config_file(name).and_then(|path| fs::read(path).ok())
+}
+
 #[must_use]
 pub fn cache_file(name: &str) -> Option<PathBuf> {
     data_file("cache", name)

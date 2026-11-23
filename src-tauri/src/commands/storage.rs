@@ -61,3 +61,18 @@ pub async fn set_account_state(user: String, key: String, value: Value) -> AppRe
 pub async fn restart(app: AppHandle) -> AppResult<()> {
     app.restart();
 }
+
+#[tauri::command]
+pub async fn theme_preferences(app: AppHandle) -> AppResult<crate::theme::Snapshot> {
+    crate::theme::current(&app)
+}
+
+#[tauri::command]
+pub async fn set_theme_mode(
+    mode: crate::theme::Mode,
+    app: AppHandle,
+) -> AppResult<crate::theme::Snapshot> {
+    tauri::async_runtime::spawn_blocking(move || crate::theme::set(&app, mode))
+        .await
+        .map_err(|e| crate::error::AppError::Other(e.to_string()))?
+}

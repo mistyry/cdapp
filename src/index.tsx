@@ -1,5 +1,7 @@
 /* @refresh reload */
 import { render } from "solid-js/web";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { initTheme } from "./stores/theme";
 import { hasBackdrop, platform } from "./lib/platform";
 import "./styles/theme.css";
 import "./styles/layout.css";
@@ -19,12 +21,17 @@ void hasBackdrop().then((ok) => {
 });
 
 const root = document.getElementById("root") as HTMLElement;
-if (pip) {
-  document.documentElement.dataset.pip = "";
-  void import("./components/layout/PipView").then(({ default: PipView }) => render(() => <PipView />, root));
-} else {
-  void import("./App").then(({ default: App }) => render(() => <App />, root));
-}
+void initTheme().then(async () => {
+  if (pip) {
+    document.documentElement.dataset.pip = "";
+    const { default: PipView } = await import("./components/layout/PipView");
+    render(() => <PipView />, root);
+  } else {
+    const { default: App } = await import("./App");
+    render(() => <App />, root);
+    requestAnimationFrame(() => { void getCurrentWindow().show(); });
+  }
+});
 
 document.addEventListener("dragstart", (e) => {
   if (e.target instanceof Element && e.target.closest("img, svg, a")) e.preventDefault();
