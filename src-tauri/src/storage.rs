@@ -12,7 +12,8 @@ use crate::error::{AppError, AppResult};
 const LOCATION: &str = "location.json";
 const MARKER: &str = "root.json";
 const LOCK: &str = ".lock";
-const CREDENTIALS: &str = "credentials.json";
+const CREDENTIALS_DIR: &str = "credentials";
+const LEGACY_CREDENTIALS: &str = "credentials.json";
 const VERSION: u64 = 1;
 const ACCOUNT_LIMIT: usize = 256 * 1024;
 const ACCOUNT_KEYS: &[&str] = &[
@@ -93,7 +94,9 @@ fn open(fixed: &Path, default_root: &Path, legacy: &Path) -> Storage {
             }
         }
     }
-    move_file(&legacy.join(CREDENTIALS), &fixed.join(CREDENTIALS));
+    let kook_credentials = credentials_path_for(fixed, crate::platform::Platform::Kook);
+    move_file(&fixed.join(LEGACY_CREDENTIALS), &kook_credentials, true);
+    move_file(&legacy.join(LEGACY_CREDENTIALS), &kook_credentials, true);
     if status == Status::Ready {
         if let Some(old) = loc.remove.as_deref() {
             if old != root
@@ -107,10 +110,12 @@ fn open(fixed: &Path, default_root: &Path, legacy: &Path) -> Storage {
         move_file(
             &legacy.join("audio.json"),
             &root.join("config").join("audio.json"),
+            false,
         );
         move_file(
             &legacy.join("saying.json"),
             &root.join("cache").join("saying.json"),
+            false,
         );
     }
     Storage {
@@ -180,7 +185,7 @@ fn acquire(root: &Path) -> Result<File, fs::TryLockError> {
     Ok(f)
 }
 
-fn move_file(from: &Path, to: &Path) {
+fn move_file(from: &Path, to: &Path, private: bool) {
     if from == to || !from.is_file() {
         return;
     }
@@ -190,15 +195,26 @@ fn move_file(from: &Path, to: &Path) {
                 fs::create_dir_all(dir)?;
             }
             if fs::rename(from, to).is_ok() {
+                #[cfg(unix)]
+                if private {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(to, fs::Permissions::from_mode(0o600))?;
+                }
                 return Ok(());
             }
-            fs::copy(from, to)?;
+            return copy_move_fallback(from, to, private);
         }
         fs::remove_file(from)
     })();
     if let Err(e) = r {
         log::warn!("旧文件迁移失败：{e}");
     }
+}
+
+fn copy_move_fallback(from: &Path, to: &Path, private: bool) -> io::Result<()> {
+    let bytes = fs::read(from)?;
+    write_raw(to, &bytes, private)?;
+    fs::remove_file(from)
 }
 
 fn ready() -> AppResult<&'static Storage> {
@@ -226,9 +242,17 @@ pub fn cache_file(name: &str) -> Option<PathBuf> {
     data_file("cache", name)
 }
 
+fn credentials_path_for(fixed: &Path, platform: crate::platform::Platform) -> PathBuf {
+    fixed
+        .join(CREDENTIALS_DIR)
+        .join(format!("{}.json", platform.key()))
+}
+
 #[must_use]
-pub fn credentials() -> Option<PathBuf> {
-    STORAGE.get().map(|s| s.fixed.join(CREDENTIALS))
+pub fn credentials_file(platform: crate::platform::Platform) -> Option<PathBuf> {
+    STORAGE
+        .get()
+        .map(|s| credentials_path_for(&s.fixed, platform))
 }
 
 /// # Errors
@@ -407,9 +431,10 @@ fn copy_root(from: &Path, to: &Path) -> AppResult<()> {
     let list = files(from)?;
     fs::create_dir_all(to)?;
     for (rel, size) in &list {
-        if [LOCK, MARKER, LOCATION, CREDENTIALS]
+        if [LOCK, MARKER, LOCATION, LEGACY_CREDENTIALS]
             .iter()
             .any(|n| rel == Path::new(n))
+            || rel.starts_with(CREDENTIALS_DIR)
         {
             continue;
         }
@@ -531,16 +556,41 @@ mod tests {
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("audio.json"), b"{}").unwrap();
         fs::write(legacy.join("saying.json"), b"[]").unwrap();
-        fs::write(legacy.join(CREDENTIALS), b"c").unwrap();
+        fs::write(legacy.join(LEGACY_CREDENTIALS), b"c").unwrap();
         let s = open(&fixed, &base.join("data"), &legacy);
+        let migrated = credentials_path_for(&fixed, crate::platform::Platform::Kook);
         assert_eq!(s.status, Status::Ready);
         assert!(s.root.join(MARKER).is_file());
         assert!(s.root.join("config/audio.json").is_file());
         assert!(s.root.join("cache/saying.json").is_file());
-        assert!(fixed.join(CREDENTIALS).is_file());
+        assert_eq!(fs::read(&migrated).unwrap(), b"c");
         assert!(!legacy.join("audio.json").exists());
-        assert!(!legacy.join(CREDENTIALS).exists());
+        assert!(!legacy.join(LEGACY_CREDENTIALS).exists());
         drop(s);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn fixed_legacy_credentials_migrate_to_kook_and_keep_existing_target() {
+        let base = temp("fixed-legacy-creds");
+        let fixed = base.join("fixed");
+        let legacy = base.join("legacy");
+        fs::create_dir_all(&fixed).unwrap();
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(fixed.join(LEGACY_CREDENTIALS), b"from-fixed").unwrap();
+        fs::write(legacy.join(LEGACY_CREDENTIALS), b"from-legacy").unwrap();
+        let s = open(&fixed, &base.join("data"), &legacy);
+        let kook = credentials_path_for(&fixed, crate::platform::Platform::Kook);
+        assert_eq!(fs::read(&kook).unwrap(), b"from-fixed");
+        assert!(!fixed.join(LEGACY_CREDENTIALS).exists());
+        assert!(!legacy.join(LEGACY_CREDENTIALS).exists());
+        drop(s);
+
+        let oopz = credentials_path_for(&fixed, crate::platform::Platform::Oopz);
+        assert_ne!(kook, oopz);
+        assert!(kook.ends_with(Path::new("credentials/kook.json")));
+        assert!(oopz.ends_with(Path::new("credentials/oopz.json")));
+
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -572,9 +622,12 @@ mod tests {
         let base = temp("copy");
         let from = base.join("from");
         fs::create_dir_all(from.join("cache/a")).unwrap();
+        fs::create_dir_all(from.join(CREDENTIALS_DIR)).unwrap();
         fs::write(from.join("cache/a/x"), b"123").unwrap();
         fs::write(from.join(LOCK), b"").unwrap();
-        fs::write(from.join(CREDENTIALS), b"c").unwrap();
+        fs::write(from.join(LEGACY_CREDENTIALS), b"c").unwrap();
+        fs::write(from.join(CREDENTIALS_DIR).join("kook.json"), b"k").unwrap();
+        fs::write(from.join(CREDENTIALS_DIR).join("oopz.json"), b"o").unwrap();
         fs::write(from.join(LOCATION), b"{}").unwrap();
         write_marker(&from).unwrap();
         let to = base.join("to");
@@ -582,10 +635,13 @@ mod tests {
         assert_eq!(fs::read(to.join("cache/a/x")).unwrap(), b"123");
         assert!(to.join(MARKER).is_file());
         assert!(!to.join(LOCK).exists());
-        assert!(!to.join(CREDENTIALS).exists());
+        assert!(!to.join(LEGACY_CREDENTIALS).exists());
+        assert!(!to.join(CREDENTIALS_DIR).exists());
         assert!(!to.join(LOCATION).exists());
         remove_root(&from).unwrap();
-        assert!(from.join(CREDENTIALS).is_file());
+        assert!(from.join(LEGACY_CREDENTIALS).is_file());
+        assert!(from.join(CREDENTIALS_DIR).join("kook.json").is_file());
+        assert!(from.join(CREDENTIALS_DIR).join("oopz.json").is_file());
         assert!(!from.join("cache").exists());
         fs::remove_dir_all(base).unwrap();
     }
@@ -674,6 +730,46 @@ mod tests {
             checked_target(&root, &base.join("new")).unwrap(),
             base.join("new")
         );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn move_file_and_fallback_write_atomically_with_private_flag() {
+        let base = temp("move-private");
+        let src = base.join("src.json");
+        let dst = base.join("nested").join("dst.json");
+        fs::write(&src, br#"{"token":"secret"}"#).unwrap();
+        move_file(&src, &dst, true);
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), br#"{"token":"secret"}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dst).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let src2 = base.join("src2.json");
+        let dst2 = base.join("nested").join("dst2.json");
+        fs::write(&src2, br#"{"token":"secret-2"}"#).unwrap();
+        copy_move_fallback(&src2, &dst2, true).unwrap();
+        assert!(!src2.exists());
+        assert!(!dst2.with_extension("tmp").exists());
+        assert_eq!(fs::read(&dst2).unwrap(), br#"{"token":"secret-2"}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dst2).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let src3 = base.join("src3.json");
+        let dst3 = base.join("dst3.json");
+        fs::write(&src3, b"public").unwrap();
+        move_file(&src3, &dst3, false);
+        assert!(!src3.exists());
+        assert_eq!(fs::read(&dst3).unwrap(), b"public");
+
         fs::remove_dir_all(base).unwrap();
     }
 }

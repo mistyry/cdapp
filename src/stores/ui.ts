@@ -35,10 +35,10 @@ const initial = () => ({
 
 export const [ui, setUi] = createStore(initial());
 
-export function resetUi() {
-  const { showMembers, collapsed } = ui;
+export function resetUi(keepSettings = false) {
+  const { showMembers, collapsed, settings } = ui;
   stageOwner = "";
-  setUi({ ...initial(), showMembers, collapsed: { ...collapsed } });
+  setUi({ ...initial(), showMembers, collapsed: { ...collapsed }, settings: keepSettings ? settings : null });
 }
 
 let stageOwner = "";

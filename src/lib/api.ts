@@ -2,9 +2,13 @@ import { invoke as rawInvoke, type Channel, type InvokeArgs, type InvokeOptions 
 import type { GuildAccess, Overwrite, UserOverwrite } from "./perms";
 
 export type Raw = Record<string, any>;
-export type QrStatus = { status: "waiting" | "scanned" | "confirmed" | "unknown" };
+export type QrStatus =
+  | { status: "waiting" | "scanned" | "unknown" }
+  | { status: "confirmed"; me?: Raw };
 
 export type Restore = { status: "none" } | { status: "ready"; me: Raw } | { status: "expired"; message: string };
+export type OopzProfile = { uid: string; pid: string; name: string; avatar: string };
+export type OopzRestore = { status: "none" } | { status: "ready"; me: OopzProfile } | { status: "expired"; message: string };
 
 let onUnauthorized: (message: string, gen: number) => void = () => {};
 let generation: () => number = () => 0;
@@ -114,6 +118,11 @@ export const api = {
   setAccountState: (user: string, key: string, value: unknown) => invoke<void>("set_account_state", { user, key, value }),
   restart: () => invoke<void>("restart"),
   restoreSession: () => invoke<Restore>("restore_session"),
+  oopzRestoreSession: () => rawInvoke<OopzRestore>("oopz_restore_session"),
+  oopzSendSms: (phone: string, countryCode: string) => rawInvoke<void>("oopz_send_sms", { phone, countryCode }),
+  oopzLoginSms: (phone: string, countryCode: string, code: string) => rawInvoke<OopzProfile>("oopz_login_sms", { phone, countryCode, code }),
+  oopzLoginPassword: (phone: string, countryCode: string, password: string) => rawInvoke<OopzProfile>("oopz_login_password", { phone, countryCode, password }),
+  oopzLogout: () => rawInvoke<void>("oopz_logout"),
   sayings: () => invoke<Saying[]>("sayings"),
   soundSync: (progress: Channel<{ done: number; total: number }>) =>
     invoke<{ total: number; downloaded: number; failed: number }>("sound_sync", { progress }),

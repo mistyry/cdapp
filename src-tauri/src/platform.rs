@@ -278,6 +278,14 @@ static OOPZ: OopzBackend = OopzBackend;
 
 impl Platform {
     #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Kook => "kook",
+            Self::Oopz => "oopz",
+        }
+    }
+
+    #[must_use]
     pub(crate) fn backend(self) -> &'static dyn PlatformBackend {
         match self {
             Self::Kook => &KOOK,
@@ -293,6 +301,8 @@ mod tests {
     #[test]
     fn platform_defaults_to_kook_and_serializes_snake_case() {
         assert_eq!(Platform::default(), Platform::Kook);
+        assert_eq!(Platform::Kook.key(), "kook");
+        assert_eq!(Platform::Oopz.key(), "oopz");
         assert_eq!(serde_json::to_string(&Platform::Kook).unwrap(), "\"kook\"");
         assert_eq!(serde_json::to_string(&Platform::Oopz).unwrap(), "\"oopz\"");
         assert_eq!(

@@ -19,7 +19,8 @@ fn path() -> AppResult<PathBuf> {
     if let Some(p) = tests::PATH.get() {
         return Ok(p.clone());
     }
-    crate::storage::credentials().ok_or_else(|| AppError::Other("凭据存储未初始化".into()))
+    crate::storage::credentials_file(crate::platform::Platform::Kook)
+        .ok_or_else(|| AppError::Other("凭据存储未初始化".into()))
 }
 
 /// # Errors
@@ -60,7 +61,10 @@ pub fn clear_token() -> AppResult<()> {
 pub enum QrStatus {
     Waiting,
     Scanned,
-    Confirmed,
+    Confirmed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        me: Option<Value>,
+    },
     Unknown,
 }
 
@@ -87,7 +91,7 @@ pub async fn qr_poll(api: &Api, content: &str) -> AppResult<(QrStatus, Option<St
     let status = match info.get("login_status").and_then(Value::as_i64) {
         Some(0) => QrStatus::Waiting,
         Some(1) => QrStatus::Scanned,
-        Some(2) => QrStatus::Confirmed,
+        Some(2) => QrStatus::Confirmed { me: None },
         _ => QrStatus::Unknown,
     };
     let token = info.get("token").and_then(Value::as_str).map(str::to_owned);

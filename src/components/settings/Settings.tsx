@@ -1,6 +1,6 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { HardDrive, Keyboard, LogOut, Mic, Palette, User, X } from "lucide-solid";
-import { logout, session } from "../../stores/session";
+import { CircleDot, HardDrive, Headphones, Keyboard, LogOut, Mic, Palette, User, X } from "lucide-solid";
+import { logoutAll, logoutKook, logoutOopz, openPlatformLogin, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
 import Avatar from "../common/Avatar";
@@ -29,55 +29,79 @@ export default function Settings() {
   let panel!: HTMLDivElement;
   const back = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   onMount(() => document.getElementById(`st-tab-${ui.settings}`)?.focus());
-  onCleanup(() => { if (back?.isConnected) back.focus(); });
+  onCleanup(() => {
+    if (session.phase !== "ready") return;
+    if (back?.isConnected) back.focus();
+    else document.querySelector<HTMLElement>(".me-entry")?.focus();
+  });
   const onKey = (e: KeyboardEvent) => {
     if (e.defaultPrevented || (e.target instanceof Element && e.target.closest("dialog[open]"))) return;
     if (e.key === "Escape") { e.preventDefault(); close(); return; }
     if (e.key !== "Tab") return;
-    const items = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled):not([tabindex=\"-1\"]), input:not(:disabled), select:not(:disabled), [role=slider]")].filter((el) => el.checkVisibility());
+    const items = [...panel.querySelectorAll<HTMLElement>(
+      'button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), [role="slider"]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"]):not(:disabled)',
+    )].filter((el) => el.checkVisibility());
     const first = items[0], last = items[items.length - 1];
-    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
-    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+    if (!first || !last) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !items.includes(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
   };
 
   const navKey = (e: KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    let next: (typeof PAGES)[number] | undefined;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const i = PAGES.findIndex((x) => x.id === ui.settings);
+      next = PAGES[(i + (e.key === "ArrowDown" ? 1 : PAGES.length - 1)) % PAGES.length];
+    } else if (e.key === "Home") {
+      next = PAGES[0];
+    } else if (e.key === "End") {
+      next = PAGES[PAGES.length - 1];
+    } else {
+      return;
+    }
     e.preventDefault();
-    const i = PAGES.findIndex((x) => x.id === ui.settings);
-    const next = PAGES[(i + (e.key === "ArrowDown" ? 1 : PAGES.length - 1)) % PAGES.length];
     setUi("settings", next.id);
     document.getElementById(`st-tab-${next.id}`)?.focus();
   };
 
   const doLogout = async () => {
     setBusy(true);
-    await logout();
+    await logoutAll();
   };
 
   return (
     <div ref={panel} class="settings" role="dialog" aria-modal="true" aria-label="设置" onKeyDown={onKey}>
       <nav class="st-nav" aria-label="设置">
-        <div class="st-nav-inner" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>
-          <For each={PAGES}>
-            {(x, i) => (
-              <>
-                <Show when={i() === 0 || PAGES[i() - 1].group !== x.group}><div class="st-nav-group">{x.group}</div></Show>
-                <button
-                  id={`st-tab-${x.id}`}
-                  role="tab"
-                  class="st-nav-item"
-                  classList={{ active: ui.settings === x.id }}
-                  aria-selected={ui.settings === x.id}
-                  tabIndex={ui.settings === x.id ? 0 : -1}
-                  onClick={() => setUi("settings", x.id)}
-                >
-                  {x.icon()}
-                  <span>{x.name}</span>
-                </button>
-              </>
-            )}
-          </For>
-          <div class="st-nav-line" />
+        <div class="st-nav-inner">
+          <div class="st-nav-tabs" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>
+            <For each={PAGES}>
+              {(x, i) => (
+                <>
+                  <Show when={i() === 0 || PAGES[i() - 1].group !== x.group}><div class="st-nav-group">{x.group}</div></Show>
+                  <button
+                    id={`st-tab-${x.id}`}
+                    role="tab"
+                    class="st-nav-item"
+                    classList={{ active: ui.settings === x.id }}
+                    aria-selected={ui.settings === x.id}
+                    aria-controls="st-tabpanel"
+                    tabIndex={ui.settings === x.id ? 0 : -1}
+                    onClick={() => setUi("settings", x.id)}
+                  >
+                    {x.icon()}
+                    <span>{x.name}</span>
+                  </button>
+                </>
+              )}
+            </For>
+          </div>
+          <div class="st-nav-line" role="separator" />
           <button class="st-nav-item danger" onClick={() => setConfirming(true)}>
             <LogOut size={18} />
             <span>退出登录</span>
@@ -85,7 +109,7 @@ export default function Settings() {
         </div>
       </nav>
       <main class="st-main">
-        <div class="st-page" role="tabpanel" aria-labelledby={`st-tab-${ui.settings}`}>
+        <div id="st-tabpanel" class="st-page" role="tabpanel" aria-labelledby={`st-tab-${ui.settings}`}>
           <header class="st-header">
             <h1>{title()}</h1>
             <button class="st-close" data-tip="关闭" aria-label="关闭" onClick={close}>
@@ -93,8 +117,8 @@ export default function Settings() {
               <kbd>Esc</kbd>
             </button>
           </header>
-          <p class="st-identity">cdapp 非官方 KOOK 客户端</p>
-          <Show when={ui.settings === "account"}><AccountSettings onLogout={() => setConfirming(true)} /></Show>
+          <p class="st-identity">cdapp 非官方 KOOK 与 OOPZ 客户端</p>
+          <Show when={ui.settings === "account"}><AccountSettings /></Show>
           <Show when={ui.settings === "voice"}><VoiceSettings /></Show>
           <Show when={ui.settings === "appearance"}><AppearanceSettings /></Show>
           <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>
@@ -106,7 +130,7 @@ export default function Settings() {
         <Modal alert labelledby="logout-title" onClose={() => !busy() && setConfirming(false)} dismissOutside>
           <div class="dialog">
             <h3 id="logout-title">退出登录</h3>
-            <p>确认退出当前账号？</p>
+            <p>确认退出已登录账号？</p>
             <div class="dialog-actions">
               <button class="dialog-cancel" disabled={busy()} onClick={() => setConfirming(false)}>取消</button>
               <button class="dialog-danger" disabled={busy()} onClick={doLogout}>退出登录</button>
@@ -118,25 +142,109 @@ export default function Settings() {
   );
 }
 
-function AccountSettings(p: { onLogout: () => void }) {
+function AccountSettings() {
+  let kookLoginBtn: HTMLButtonElement | undefined;
+  let oopzLoginBtn: HTMLButtonElement | undefined;
   return (
-    <Show when={session.me}>
-      {(me) => (
-        <>
-          <div class="st-profile">
-            <Avatar user={me()} size={64} />
-            <div class="st-profile-text">
-              <div class="st-profile-name">
-                {me().name}
-                <Show when={me().tag}><span class="st-profile-tag">#{me().tag}</span></Show>
-              </div>
-              <div class="st-profile-id">ID {me().id}</div>
+    <Section title="平台账号">
+      <div class="st-row">
+        <Show
+          when={session.me}
+          fallback={
+            <div class="st-acct-icon" aria-hidden="true">
+              <Headphones size={18} />
             </div>
-            <button class="st-btn" onClick={p.onLogout}>退出登录</button>
+          }
+        >
+          {(me) => <Avatar user={me()} size={40} />}
+        </Show>
+        <div class="st-row-text">
+          <span class="st-row-label">
+            <Show when={session.me} fallback="KOOK">
+              {(me) => (
+                <>
+                  {me().name}
+                  <Show when={me().tag}><span class="st-profile-tag">#{me().tag}</span></Show>
+                </>
+              )}
+            </Show>
+          </span>
+          <div class={`st-row-desc ${!session.me && session.notice ? "warn" : ""}`}>
+            {session.me ? `KOOK ID ${session.me.id}` : session.notice || "未登录"}
           </div>
-        </>
-      )}
-    </Show>
+        </div>
+        <div class="st-row-ctl">
+          <Show
+            when={session.me}
+            fallback={
+              <button ref={kookLoginBtn} type="button" class="st-btn brand" onClick={() => openPlatformLogin("kook")}>登录</button>
+            }
+          >
+            <button
+              type="button"
+              class="st-btn danger"
+              onClick={() => {
+                void logoutKook();
+                queueMicrotask(() => {
+                  if (kookLoginBtn?.isConnected) kookLoginBtn.focus();
+                });
+              }}
+            >
+              退出登录
+            </button>
+          </Show>
+        </div>
+      </div>
+
+      <div class="st-divider" />
+
+      <div class="st-row">
+        <Show
+          when={session.oopz}
+          fallback={
+            <div class="st-acct-icon" aria-hidden="true">
+              <CircleDot size={18} />
+            </div>
+          }
+        >
+          {(oopz) => (
+            <Avatar
+              user={{ id: oopz().uid, name: oopz().name || "OOPZ", avatar: oopz().avatar || undefined, online: true }}
+              size={40}
+            />
+          )}
+        </Show>
+        <div class="st-row-text">
+          <span class="st-row-label">{session.oopz ? session.oopz.name || "OOPZ 账号" : "OOPZ"}</span>
+          <div class={`st-row-desc ${!session.oopz && session.oopzNotice ? "warn" : ""}`}>
+            {session.oopz
+              ? `OOPZ ID ${session.oopz.pid || session.oopz.uid}`
+              : session.oopzNotice || "未登录"}
+          </div>
+        </div>
+        <div class="st-row-ctl">
+          <Show
+            when={session.oopz}
+            fallback={
+              <button ref={oopzLoginBtn} type="button" class="st-btn brand" onClick={() => openPlatformLogin("oopz")}>登录</button>
+            }
+          >
+            <button
+              type="button"
+              class="st-btn danger"
+              onClick={() => {
+                void logoutOopz();
+                queueMicrotask(() => {
+                  if (oopzLoginBtn?.isConnected) oopzLoginBtn.focus();
+                });
+              }}
+            >
+              退出登录
+            </button>
+          </Show>
+        </div>
+      </div>
+    </Section>
   );
 }
 
@@ -215,7 +323,7 @@ function VoiceSettings() {
         <Row label="降噪" for="st-denoise">
           <Switch id="st-denoise" label="降噪" checked={denoise()} onChange={(v) => void setDenoise(v)} />
         </Row>
-        <Row label="降噪模型" for="st-denoise-mode" desc={kookFallback() && denoiseMode() === "kook" ? "正在使用 RNNoise" : undefined}>
+        <Row label="降噪模型" for="st-denoise-mode" desc={denoise() && denoiseMode() === "kook" && (kookFallback() || !session.me) ? "正在使用 RNNoise" : undefined}>
           <Select id="st-denoise-mode" label="降噪模型" value={denoiseMode()} onChange={(v) => void applyDenoise(denoise(), v as DenoiseMode)}>
             <For each={DENOISE_MODES}>{(m) => <option value={m.id}>{m.name}</option>}</For>
           </Select>

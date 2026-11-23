@@ -75,6 +75,7 @@ export const DENOISE_MODES: { id: DenoiseMode; name: string }[] = [
 export const [denoise, setDenoiseState] = createSignal(false);
 export const [denoiseMode, setDenoiseModeState] = createSignal<DenoiseMode>("kook");
 export const [kookFallback, setKookFallback] = createSignal(false);
+export const clearKookFallback = () => setKookFallback(false);
 let denoiseSeq = 0;
 export async function applyDenoise(on: boolean, mode: DenoiseMode) {
   const my = ++denoiseSeq;
@@ -83,6 +84,8 @@ export async function applyDenoise(on: boolean, mode: DenoiseMode) {
   setDenoiseModeState(mode);
   setKookFallback(false);
   try {
+    await watchDenoiseFallback().catch(() => {});
+    if (my !== denoiseSeq) return;
     await api.voiceSetDenoise(on, mode);
   } catch (e) {
     if (my !== denoiseSeq) return;
@@ -376,6 +379,7 @@ export function resetVoice() {
   pttUp();
   seq++;
   setCanGoLive(false);
+  setKookFallback(false);
   joining = false;
   wanted = null;
   wantedDeaf = null;
@@ -857,6 +861,7 @@ let testSeq = Date.now() * 1000;
 export async function startMicTest() {
   const my = ++testSeq;
   setMicTest({ on: true, level: 0, error: null });
+  setKookFallback(false);
   try {
     testListening ??= listen<{ request: number; kind: "level"; level: number } | { request: number; kind: "failed"; message: string }>("mic-test://event", (e) => {
       if (!micTest.on || e.payload.request !== testSeq) return;
@@ -867,6 +872,8 @@ export async function startMicTest() {
       throw e;
     });
     await testListening;
+    if (my !== testSeq || !micTest.on) return;
+    await watchDenoiseFallback().catch(() => {});
     if (my !== testSeq || !micTest.on) return;
     await api.micTest(true, my);
   } catch (e) {

@@ -6,6 +6,11 @@
       "commands": {
         "allow": [
           "restore_session",
+          "oopz_restore_session",
+          "oopz_send_sms",
+          "oopz_login_sms",
+          "oopz_login_password",
+          "oopz_logout",
           "storage_info",
           "storage_relocate",
           "storage_switch",

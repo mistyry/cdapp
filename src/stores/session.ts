@@ -1,6 +1,6 @@
 export { session, setSession, report, accountGen, dmKey, guildOfAny } from "./session/state";
 export { names, plainContent, toGroups } from "./session/convert";
-export { boot, enter, logout, expire, skipRestore } from "./session/auth";
+export { boot, enter, enterWorkspace, expire, loginKookComplete, logout, logoutAll, logoutKook, logoutOopz, openPlatformLogin, setOopzSession, skipRestore } from "./session/auth";
 export { loadFolders, loadGuilds, openDm, selectGuild, selectChannel, retryAccess } from "./session/nav";
 export { loadHistory, loadOlder, loadNewer, jumpLatest, type JumpResult, jumpTo } from "./session/history";
 export { canSend, msgKey, loadAccess, refreshAccess, permsOf, checkChannelPerms, visible, sendBlock, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";

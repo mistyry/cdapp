@@ -45,6 +45,9 @@ pub struct AppState {
     pub gateway_gen: u64,
     pub uploads: std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>,
     pub gate: crate::kook::gate::Gate,
+    pub oopz: Option<crate::oopz::auth::OopzSession>,
+    pub oopz_device_id: Option<String>,
+    pub oopz_gen: u64,
 }
 
 #[derive(Default)]
@@ -56,6 +59,7 @@ pub struct VoiceSlot {
     pub output: Option<String>,
     pub gain: crate::audio::dsp::Gain,
     pub denoise: crate::audio::denoise::Denoise,
+    pub denoise_seq: u64,
     pub volumes: std::collections::HashMap<String, u16>,
     pub denoised: std::collections::HashSet<String>,
     pub master: Option<u16>,
@@ -189,8 +193,15 @@ fn reset(s: &mut AppState) {
     if let Some(stop) = s.gateway_stop.take() {
         let _ = stop.send(true);
     }
+    crate::audio::denoise::set_license(None);
+    let oopz = s.oopz.take();
+    let oopz_device_id = s.oopz_device_id.take();
+    let oopz_gen = s.oopz_gen;
     *s = AppState {
         gateway_gen: s.gateway_gen,
+        oopz,
+        oopz_device_id,
+        oopz_gen,
         ..AppState::default()
     };
 }
@@ -345,14 +356,30 @@ mod tests {
         assert!(slot.talk.open());
     }
 
+    pub(super) static LICENSE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
-    fn reset_stops_gateway_and_clears_token() {
+    fn reset_stops_gateway_and_clears_token_preserving_oopz() {
+        let _g = LICENSE_SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::audio::denoise::set_license(Some("cert".into()));
         let (tx, rx) = tokio::sync::watch::channel(false);
         let mut s = AppState {
             token: Some("t".into()),
             session_id: Some("s".into()),
             gateway_stop: Some(tx),
             gateway_gen: 7,
+            oopz: Some(crate::oopz::auth::OopzSession {
+                cred: crate::oopz::auth::OopzCredential {
+                    uid: "u".into(),
+                    signature: "sig".into(),
+                    device_id: "dev".into(),
+                    ..Default::default()
+                },
+            }),
+            oopz_device_id: Some("dev".into()),
+            oopz_gen: 3,
             ..AppState::default()
         };
         reset(&mut s);
@@ -361,6 +388,10 @@ mod tests {
         assert!(s.session_id.is_none());
         assert!(s.gateway_stop.is_none());
         assert_eq!(s.gateway_gen, 7);
+        assert_eq!(s.oopz.as_ref().map(|o| o.cred.uid.as_str()), Some("u"));
+        assert_eq!(s.oopz_device_id.as_deref(), Some("dev"));
+        assert_eq!(s.oopz_gen, 3);
+        assert!(!crate::audio::denoise::has_license());
     }
 
     #[test]

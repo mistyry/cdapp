@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
 import { CirclePlus, FileText, Image, Smile, Users, X } from "lucide-solid";
-import { canSend, cancelUpload, dmKey, dmOf, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, sendBlock, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
+import { canSend, cancelUpload, dmKey, dmOf, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, sendBlock, jumpLatest, loadHistory, loadNewer, loadOlder, openPlatformLogin, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
 import MessageList from "../message/MessageList";
 import EmojiInput, { type EmojiInputApi } from "../message/EmojiInput";
@@ -207,39 +207,49 @@ export default function ChatPane() {
 
   return (
     <main class={`chat ${dragging() ? "dropping" : ""}`} onDragOver={onDragOver} onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)} onDrop={onDrop}>
-      <Show when={channel()} fallback={<Show when={currentChatCode()} keyed fallback={<div class="chat-empty">{empty()}</div>}>{dmView}</Show>}>
-        {(c) => (
-          <>
-            <header class="room-header">
-              <span class="hash"><KookHash /></span>
-              <span class="title">{c().name}</span>
-              <span class="topic" />
-              <div class="tools">
-                <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" aria-pressed={ui.showMembers} onClick={() => setUi("showMembers", (v) => !v)}>
-                  <Users size={20} />
-                </button>
-              </div>
-            </header>
-            <Show when={c().id} keyed>
-              {(id) => (
-                <MessageList
-                  messages={session.messages[id] ?? []}
-                  history={session.history[id]}
-                  onOlder={() => loadOlder(id)}
-                  onRetry={() => loadHistory(id)}
-                  onNewer={() => loadNewer(id)}
-                  onLatest={() => jumpLatest(id)}
-                  focus={session.focus?.channelId === id ? session.focus : null}
-                  footerKey={outbox().length}
-                  footer={<>
-                    {outboxView()}
-                  </>}
-                />
-              )}
-            </Show>
-            {composer(() => `给 #${c().name} 发消息`)}
-          </>
-        )}
+      <Show
+        when={session.me}
+        fallback={
+          <div class="chat-empty chat-placeholder">
+            <p>OOPZ 频道暂未接入</p>
+            <button type="button" class="btn-primary" onClick={() => openPlatformLogin("kook")}>登录 KOOK</button>
+          </div>
+        }
+      >
+        <Show when={channel()} fallback={<Show when={currentChatCode()} keyed fallback={<div class="chat-empty">{empty()}</div>}>{dmView}</Show>}>
+          {(c) => (
+            <>
+              <header class="room-header">
+                <span class="hash"><KookHash /></span>
+                <span class="title">{c().name}</span>
+                <span class="topic" />
+                <div class="tools">
+                  <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" aria-pressed={ui.showMembers} onClick={() => setUi("showMembers", (v) => !v)}>
+                    <Users size={20} />
+                  </button>
+                </div>
+              </header>
+              <Show when={c().id} keyed>
+                {(id) => (
+                  <MessageList
+                    messages={session.messages[id] ?? []}
+                    history={session.history[id]}
+                    onOlder={() => loadOlder(id)}
+                    onRetry={() => loadHistory(id)}
+                    onNewer={() => loadNewer(id)}
+                    onLatest={() => jumpLatest(id)}
+                    focus={session.focus?.channelId === id ? session.focus : null}
+                    footerKey={outbox().length}
+                    footer={<>
+                      {outboxView()}
+                    </>}
+                  />
+                )}
+              </Show>
+              {composer(() => `给 #${c().name} 发消息`)}
+            </>
+          )}
+        </Show>
       </Show>
     </main>
   );

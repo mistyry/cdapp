@@ -8,6 +8,7 @@ pub mod error;
 #[cfg(desktop)]
 mod hotkey;
 pub mod kook;
+mod oopz;
 #[cfg(windows)]
 mod pipsize;
 pub mod platform;
@@ -22,6 +23,11 @@ mod winfocus;
 use std::sync::Mutex;
 
 use commands::{AppState, VoiceState};
+
+#[cfg(all(test, target_os = "windows", target_env = "msvc"))]
+#[unsafe(link_section = ".drectve")]
+#[used]
+static TEST_MANIFEST_DEPENDENCY: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ";
 
 fn data_dir_arg() -> Option<std::path::PathBuf> {
     let mut args = std::env::args().skip(1);
@@ -92,7 +98,7 @@ fn prevent_default<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 /// 应用初始化失败时触发。
 #[allow(clippy::too_many_lines)]
 pub fn run() {
-    let builder = kook::emoji_cache::protocol(tauri::Builder::default())
+    let builder = oopz::captcha::protocol(kook::emoji_cache::protocol(tauri::Builder::default()))
         .plugin(log_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -161,8 +167,14 @@ pub fn run() {
             Ok(())
         })
         .manage(Mutex::new(AppState::default()))
+        .manage(oopz::captcha::OopzCaptchaState::default())
         .invoke_handler(tauri::generate_handler![
             commands::restore_session,
+            commands::oopz_restore_session,
+            commands::oopz_send_sms,
+            commands::oopz_login_sms,
+            commands::oopz_login_password,
+            commands::oopz_logout,
             commands::storage_info,
             commands::theme_preferences,
             commands::set_theme_mode,

@@ -318,14 +318,82 @@ pub async fn voice_set_gain(percent: u16, voice: State<'_, VoiceState>) -> AppRe
     Ok(slot.gain.percent())
 }
 
-async fn need_license(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DenoisePlan {
+    None,
+    EnsureKook,
+    FallbackRnnoise,
+}
+
+fn plan_denoise(
+    kook_logged: bool,
     platform: Platform,
+    on: bool,
+    mode: crate::audio::denoise::Mode,
+) -> DenoisePlan {
+    if !on || mode != crate::audio::denoise::Mode::Kook {
+        return DenoisePlan::None;
+    }
+    if kook_logged && platform == Platform::Kook {
+        DenoisePlan::EnsureKook
+    } else {
+        DenoisePlan::FallbackRnnoise
+    }
+}
+
+struct AnyAccountGuard {
+    kook: Option<crate::platform::AccountGuard>,
+    oopz_uid: Option<String>,
+}
+
+impl AnyAccountGuard {
+    fn capture(state: &Mutex<AppState>) -> AppResult<Self> {
+        let kook = Platform::Kook.backend().capture_account_guard(state).ok();
+        let oopz_uid = super::lock(state)?
+            .oopz
+            .as_ref()
+            .map(|o| o.cred.uid.clone());
+        if kook.is_none() && oopz_uid.is_none() {
+            return Err(AppError::NotLoggedIn);
+        }
+        Ok(Self { kook, oopz_uid })
+    }
+
+    fn matches(&self, state: &Mutex<AppState>) -> AppResult<bool> {
+        let kook_same = match &self.kook {
+            Some(g) => g.matches(state)?,
+            None => false,
+        };
+        let oopz_same = self.oopz_uid.is_some()
+            && super::lock(state)?
+                .oopz
+                .as_ref()
+                .map(|o| o.cred.uid.as_str())
+                == self.oopz_uid.as_deref();
+        Ok(kook_same || oopz_same)
+    }
+}
+
+async fn need_license(
+    app: &AppHandle,
     state: &State<'_, Mutex<AppState>>,
     voice: &State<'_, VoiceState>,
 ) {
     let d = voice.0.lock().await.denoise.clone();
-    if d.on() {
-        platform.backend().prefetch_denoise_license(state, d.mode());
+    let kook_logged = super::lock(state).is_ok_and(|s| s.token.is_some());
+    match plan_denoise(kook_logged, Platform::Kook, d.on(), d.mode()) {
+        DenoisePlan::None => {}
+        DenoisePlan::EnsureKook => {
+            Platform::Kook
+                .backend()
+                .prefetch_denoise_license(state, d.mode());
+        }
+        DenoisePlan::FallbackRnnoise => {
+            crate::audio::denoise::set_license(None);
+            if let Err(e) = app.emit("denoise://fallback", "未登录 KOOK") {
+                log::warn!("事件广播失败：{e}");
+            }
+        }
     }
 }
 
@@ -341,32 +409,74 @@ pub fn watch_denoise(app: &AppHandle, denoise: &crate::audio::denoise::Denoise) 
     }));
 }
 
-#[tauri::command]
-pub async fn voice_set_denoise(
+async fn set_denoise_with<E, Fut, F, P>(
     on: bool,
     mode: Option<crate::audio::denoise::Mode>,
-    state: State<'_, Mutex<AppState>>,
-    voice: State<'_, VoiceState>,
-) -> AppResult<()> {
-    let (platform, mode) = {
-        let slot = voice.0.lock().await;
+    state: &Mutex<AppState>,
+    voice: &VoiceState,
+    ensure_license: E,
+    on_fallback: F,
+    persist: P,
+) -> AppResult<()>
+where
+    E: FnOnce(crate::audio::denoise::Mode) -> Fut,
+    Fut: Future<Output = AppResult<()>>,
+    F: FnOnce(&str),
+    P: FnOnce(&super::VoiceSlot),
+{
+    let (seq, platform, mode) = {
+        let mut slot = voice.0.lock().await;
+        slot.denoise_seq = slot.denoise_seq.wrapping_add(1);
         (
+            slot.denoise_seq,
             slot.active_platform(),
             mode.unwrap_or_else(|| slot.denoise.mode()),
         )
     };
-    if on {
-        platform
-            .backend()
-            .ensure_denoise_license(&state, mode)
-            .await?;
+    let kook_logged = super::lock(state)?.token.is_some();
+    match plan_denoise(kook_logged, platform, on, mode) {
+        DenoisePlan::None => {}
+        DenoisePlan::EnsureKook => {
+            ensure_license(mode).await?;
+        }
+        DenoisePlan::FallbackRnnoise => {
+            crate::audio::denoise::set_license(None);
+            on_fallback("未登录 KOOK");
+        }
     }
     let slot = voice.0.lock().await;
+    if slot.denoise_seq != seq {
+        return Ok(());
+    }
     crate::audio::denoise::retry_kook();
     slot.denoise.set_mode(mode);
     slot.denoise.set(on);
-    slot.persist();
+    persist(&slot);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn voice_set_denoise(
+    on: bool,
+    mode: Option<crate::audio::denoise::Mode>,
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    voice: State<'_, VoiceState>,
+) -> AppResult<()> {
+    set_denoise_with(
+        on,
+        mode,
+        &state,
+        &voice,
+        |m| Platform::Kook.backend().ensure_denoise_license(&state, m),
+        |reason| {
+            if let Err(e) = app.emit("denoise://fallback", reason) {
+                log::warn!("事件广播失败：{e}");
+            }
+        },
+        super::VoiceSlot::persist,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -459,9 +569,8 @@ pub async fn mic_test(
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let platform = Platform::default();
     let guard = if on {
-        Some(platform.backend().capture_account_guard(&state)?)
+        Some(AnyAccountGuard::capture(&state)?)
     } else {
         None
     };
@@ -474,7 +583,7 @@ pub async fn mic_test(
         slot.test_generation
     };
     if on {
-        need_license(platform, &state, &voice).await;
+        need_license(&app, &state, &voice).await;
         let mut slot = voice.0.lock().await;
         if generation != slot.test_generation {
             return Ok(());
@@ -487,6 +596,7 @@ pub async fn mic_test(
         if slot.session.as_ref().is_some_and(|s| !s.is_finished()) {
             return Err(AppError::Other("语音通话中无法测试麦克风".into()));
         }
+        crate::audio::denoise::retry_kook();
         let (a, b) = (app.clone(), app);
         slot.test = Some(crate::audio::loopback::Loopback::start(
             slot.input.clone(),
@@ -506,4 +616,123 @@ pub async fn mic_test(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::denoise::Mode;
+    use crate::oopz::auth::{OopzCredential, OopzSession};
+
+    #[test]
+    fn denoise_plan_falls_back_to_rnnoise_when_kook_not_logged_in() {
+        assert_eq!(
+            plan_denoise(false, Platform::Kook, true, Mode::Kook),
+            DenoisePlan::FallbackRnnoise
+        );
+        assert_eq!(
+            plan_denoise(true, Platform::Oopz, true, Mode::Kook),
+            DenoisePlan::FallbackRnnoise
+        );
+        assert_eq!(
+            plan_denoise(true, Platform::Kook, true, Mode::Kook),
+            DenoisePlan::EnsureKook
+        );
+        assert_eq!(
+            plan_denoise(false, Platform::Kook, true, Mode::Rnnoise),
+            DenoisePlan::None
+        );
+        assert_eq!(
+            plan_denoise(false, Platform::Kook, false, Mode::Kook),
+            DenoisePlan::None
+        );
+    }
+
+    #[test]
+    fn mic_test_guard_accepts_either_platform_and_rejects_logged_out() {
+        let state = Mutex::new(AppState::default());
+        assert!(matches!(
+            AnyAccountGuard::capture(&state),
+            Err(AppError::NotLoggedIn)
+        ));
+
+        state.lock().unwrap().oopz = Some(OopzSession {
+            cred: OopzCredential {
+                uid: "o1".into(),
+                signature: "sig".into(),
+                device_id: "dev".into(),
+                ..Default::default()
+            },
+        });
+        let oopz_guard = AnyAccountGuard::capture(&state).unwrap();
+        assert!(oopz_guard.matches(&state).unwrap());
+
+        state.lock().unwrap().oopz = None;
+        assert!(!oopz_guard.matches(&state).unwrap());
+
+        state.lock().unwrap().token = Some("k1".into());
+        let kook_guard = AnyAccountGuard::capture(&state).unwrap();
+        assert!(kook_guard.matches(&state).unwrap());
+        state.lock().unwrap().token = Some("k2".into());
+        assert!(!kook_guard.matches(&state).unwrap());
+    }
+
+    #[tokio::test]
+    async fn voice_set_denoise_ignores_stale_sequence_after_newer_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        let state = Mutex::new(AppState {
+            token: Some("k1".into()),
+            ..AppState::default()
+        });
+        let voice = VoiceState::default();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let persist_calls = AtomicUsize::new(0);
+
+        let e = entered.clone();
+        let r = release.clone();
+        let first = set_denoise_with(
+            true,
+            Some(Mode::Kook),
+            &state,
+            &voice,
+            |_| async move {
+                e.notify_one();
+                r.notified().await;
+                Ok(())
+            },
+            |_| {},
+            |_| {
+                persist_calls.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        let second = async {
+            entered.notified().await;
+            set_denoise_with(
+                false,
+                Some(Mode::Rnnoise),
+                &state,
+                &voice,
+                |_| async { Ok(()) },
+                |_| {},
+                |_| {
+                    persist_calls.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .await
+            .unwrap();
+            release.notify_one();
+        };
+
+        let (first_res, ()) = tokio::join!(first, second);
+        first_res.unwrap();
+
+        let slot = voice.0.lock().await;
+        assert_eq!(slot.denoise.mode(), Mode::Rnnoise);
+        assert!(!slot.denoise.on());
+        assert_eq!(slot.denoise_seq, 2);
+        assert_eq!(persist_calls.load(Ordering::SeqCst), 1);
+    }
 }

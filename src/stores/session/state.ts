@@ -1,13 +1,16 @@
 import { createStore } from "solid-js/store";
-import { errorText, type DmChatDto } from "../../lib/api";
+import { errorText, type DmChatDto, type OopzProfile } from "../../lib/api";
 import type { FolderDto } from "../../lib/guildFolders";
 import type { Access, Channel, DmList, Focus, Guild, History, MemberList, Message, Outgoing, Unread, User } from "../types";
 
 export type State = {
   phase: "boot" | "restore_failed" | "login" | "ready";
   notice: string | null;
+  oopzNotice: string | null;
+  loginTarget: "kook" | "oopz" | null;
   loadFailed: boolean;
   me: User | null;
+  oopz: OopzProfile | null;
   users: Record<string, User>;
   guilds: Guild[];
   folders: FolderDto[] | null;
@@ -32,7 +35,7 @@ export type State = {
 export const DM_LIST0: DmList = { loaded: false, loading: false, failed: false, page: 0, pageTotal: 1 };
 
 export const [session, setSession] = createStore<State>({
-  phase: "boot", notice: null, loadFailed: false, me: null, users: {}, guilds: [], folders: null, foldersFailed: false, messages: {}, history: {}, outbox: {}, unread: {}, access: {}, members: null, gateway: "offline", gatewayInfo: null, recovery: null, error: null, refs: { roles: {}, channels: {} }, focus: null, dms: [], dmList: { ...DM_LIST0 }, dmByUser: {},
+  phase: "boot", notice: null, oopzNotice: null, loginTarget: null, loadFailed: false, me: null, oopz: null, users: {}, guilds: [], folders: null, foldersFailed: false, messages: {}, history: {}, outbox: {}, unread: {}, access: {}, members: null, gateway: "offline", gatewayInfo: null, recovery: null, error: null, refs: { roles: {}, channels: {} }, focus: null, dms: [], dmList: { ...DM_LIST0 }, dmByUser: {},
 });
 
 export const report = (e: unknown) => setSession("error", errorText(e));

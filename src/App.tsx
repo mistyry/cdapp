@@ -70,11 +70,11 @@ export default function App() {
         <Match when={session.phase === "boot" || soundsPending()}><div class="boot"><BootLoader /></div></Match>
         <Match when={session.phase === "restore_failed"}>
           <div class="boot">
-            <p>无法连接到 KOOK</p>
+            <p>无法连接到服务器</p>
             <p>登录信息已保留</p>
             <div>
               <button class="login-retry" onClick={boot}>重试</button>
-              <button class="login-alt" onClick={skipRestore}>扫码登录</button>
+              <button class="login-alt" onClick={skipRestore}>前往登录</button>
             </div>
           </div>
         </Match>
@@ -82,21 +82,23 @@ export default function App() {
         <Match when={session.phase === "ready"}>
           <GuildBar />
           <div class="shell">
-            <ConnectionBar />
+            <Show when={session.me}><ConnectionBar /></Show>
             <ChannelSidebar />
             <div class="stage-col">
-              <Show when={stageShown()}><VoiceStage /></Show>
+              <Show when={session.me && stageShown()}><VoiceStage /></Show>
               <div class="stage-row">
                 <ChatPane />
-                <Show when={ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
+                <Show when={session.me && ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
               </div>
             </div>
           </div>
           <Show when={ui.settings}><Settings /></Show>
-          <PasswordPrompt />
-          <ScreenSharePicker />
-          <Show when={watching() && (watch.mode === "app" || watch.mode === "screen")}>
-            <div class="screen-overlay"><ScreenView /></div>
+          <Show when={session.me}>
+            <PasswordPrompt />
+            <ScreenSharePicker />
+            <Show when={watching() && (watch.mode === "app" || watch.mode === "screen")}>
+              <div class="screen-overlay"><ScreenView /></div>
+            </Show>
           </Show>
         </Match>
       </Switch>

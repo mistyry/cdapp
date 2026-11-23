@@ -4,6 +4,7 @@ type Call = { on: boolean; request: number };
 const calls: Call[] = [];
 type MicEvent = { payload: { request: number; kind: "level" | "failed"; level?: number; message?: string } };
 let onMicEvent: ((event: MicEvent) => void) | undefined;
+let onDenoiseFallback: ((event: { payload: string }) => void) | undefined;
 let listenImpl: () => Promise<() => void> = async () => () => {};
 let invokeImpl = async (_args: Call): Promise<void> => {};
 let failJoin = false;
@@ -23,19 +24,21 @@ mock.module("@tauri-apps/api/core", () => ({
   Channel: class { onmessage = null; },
 }));
 mock.module("@tauri-apps/api/event", () => ({
-  listen: (name: string, listener: (event: MicEvent) => void) => {
+  listen: (name: string, listener: (event: any) => void) => {
     if (name === "mic-test://event") onMicEvent = listener;
+    if (name === "denoise://fallback") onDenoiseFallback = listener;
     return listenImpl();
   },
   emit: async () => {},
 }));
-const { startMicTest, stopMicTest, micTest, resetVoice, joinVoice, leaveVoice, voice } = await import("../voice");
+const { startMicTest, stopMicTest, micTest, resetVoice, joinVoice, leaveVoice, voice, kookFallback, clearKookFallback, watchDenoiseFallback } = await import("../voice");
 
 beforeEach(async () => {
   invokeImpl = async () => {};
   failJoin = false;
   joins = 0;
   listenImpl = async () => () => {};
+  clearKookFallback();
   await stopMicTest();
   calls.length = 0;
 });
@@ -53,10 +56,11 @@ test("监听迟到时停止测试不会再开启麦克风", async () => {
 
 test("开始在途后停止携带较新的请求序号", async () => {
   let finish!: () => void;
-  invokeImpl = (args) => args.on ? new Promise((r) => { finish = r; }) : Promise.resolve();
+  let started!: () => void;
+  const inFlight = new Promise<void>((r) => { started = r; });
+  invokeImpl = (args) => args.on ? new Promise((r) => { started(); finish = r; }) : Promise.resolve();
   const starting = startMicTest();
-  await Promise.resolve();
-  await Promise.resolve();
+  await inFlight;
   await stopMicTest();
   finish();
   await starting;
@@ -111,4 +115,35 @@ test("等待停止测试时取消加入不会发出迟到加入", async () => {
   await joining;
   expect(joins).toBe(0);
   expect(micTest.on).toBe(false);
+});
+
+test("denoise://fallback 置位 kookFallback 且 clearKookFallback 清零", async () => {
+  await watchDenoiseFallback();
+  expect(kookFallback()).toBe(false);
+  onDenoiseFallback!({ payload: "未登录 KOOK" });
+  expect(kookFallback()).toBe(true);
+  clearKookFallback();
+  expect(kookFallback()).toBe(false);
+});
+
+test("startMicTest 重置 kookFallback 并在开启麦克风前注册 denoise://fallback", async () => {
+  await watchDenoiseFallback();
+  onDenoiseFallback!({ payload: "未登录 KOOK" });
+  expect(kookFallback()).toBe(true);
+
+  let fallbackRegisteredAtStart = false;
+  invokeImpl = (args) => {
+    if (args.on) fallbackRegisteredAtStart = typeof onDenoiseFallback === "function";
+    return Promise.resolve();
+  };
+
+  const starting = startMicTest();
+  expect(kookFallback()).toBe(false);
+  await starting;
+  expect(fallbackRegisteredAtStart).toBe(true);
+
+  onDenoiseFallback!({ payload: "未登录 KOOK" });
+  expect(kookFallback()).toBe(true);
+  clearKookFallback();
+  expect(kookFallback()).toBe(false);
 });
