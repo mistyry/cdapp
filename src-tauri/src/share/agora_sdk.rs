@@ -68,7 +68,14 @@ const FILES: &[Entry] = &[
     },
 ];
 
+pub use crate::commands::ShareSdk as Status;
+
 static STATUS: super::sdk::Loader<String> = super::sdk::Loader::new();
+
+#[must_use]
+pub fn status() -> Option<Status> {
+    STATUS.value().map(|version| Status::Ready { version })
+}
 
 #[must_use]
 pub fn ready() -> bool {
@@ -152,8 +159,8 @@ fn load(dir: &Path) -> AppResult<String> {
     Ok(super::bridge::agora::version())
 }
 
-pub async fn sync() {
-    if let Err(message) = STATUS
+pub async fn sync() -> Status {
+    match STATUS
         .get(async {
             let dir = prepare().await.map_err(|e| e.to_string())?;
             tauri::async_runtime::spawn_blocking(move || load(&dir))
@@ -163,7 +170,18 @@ pub async fn sync() {
         })
         .await
     {
-        log::warn!("Agora 分享组件不可用：{message}");
+        Ok(version) => Status::Ready { version },
+        Err(message) => {
+            log::warn!("Agora 组件不可用：{message}");
+            Status::Unavailable { message }
+        }
+    }
+}
+
+pub(crate) async fn ensure_ready() -> AppResult<()> {
+    match sync().await {
+        Status::Ready { .. } => Ok(()),
+        Status::Unavailable { message } => Err(AppError::Other(message)),
     }
 }
 

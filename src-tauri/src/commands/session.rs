@@ -39,6 +39,9 @@ pub async fn restore_session(state: State<'_, Mutex<AppState>>) -> AppResult<Res
         Ok(me) => {
             s.token = Some(token);
             s.gate.me = crate::kook::model::id_str(me.get("id"));
+            if s.active_platform.is_none() {
+                s.active_platform = Some(crate::platform::Platform::Kook);
+            }
             Ok(Restore::Ready { me })
         }
         Err(AppError::Unauthorized(message)) => {
@@ -85,6 +88,7 @@ where
             save_token(&token)?;
             s.token = Some(token);
             s.gate.me = crate::kook::model::id_str(me.get("id"));
+            s.active_platform = Some(crate::platform::Platform::Kook);
             Ok(QrStatus::Confirmed { me: Some(me) })
         }
         (QrStatus::Confirmed { .. }, None) => Err(AppError::Format("登录响应缺少凭据".into())),
@@ -113,28 +117,48 @@ pub async fn login_qr_cancel(content: String) -> AppResult<()> {
     auth::qr_cancel(&Api::new(None)?, &content).await
 }
 
+fn take_platform_voice_on_logout(
+    slot: &mut super::VoiceSlot,
+    platform: crate::platform::Platform,
+    all_logged_out: bool,
+) -> Option<crate::voice::VoiceSession> {
+    if all_logged_out {
+        slot.reset_account();
+    }
+    let matched = slot
+        .session
+        .as_ref()
+        .is_some_and(|sess| sess.platform == platform);
+    if matched {
+        slot.talk.set(false);
+        slot.stop_test();
+        slot.session.take()
+    } else {
+        if all_logged_out {
+            slot.stop_test();
+        }
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn logout(
     app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let cleared = {
+    let (all_logged_out, cleared) = {
         let mut s = lock(&state)?;
         super::reset(&mut s);
-        auth::clear_token()
+        (s.oopz.is_none(), auth::clear_token())
     };
     let old = {
         let mut slot = voice.0.lock().await;
-        slot.reset_account();
-        slot.talk.set(false);
-        slot.session.take()
+        take_platform_voice_on_logout(&mut slot, crate::platform::Platform::Kook, all_logged_out)
     };
-    tokio::join!(super::stop_share(&app), async {
-        if let Some(v) = old {
-            v.leave().await;
-        }
-    });
+    if let Some(v) = old {
+        tokio::join!(super::stop_share(&app), v.leave());
+    }
     cleared
 }
 
@@ -263,6 +287,7 @@ async fn complete_oopz_login(
     s.oopz_device_id = Some(cred.device_id.clone());
     s.oopz_gen = s.oopz_gen.wrapping_add(1);
     s.oopz = Some(crate::oopz::auth::OopzSession { cred });
+    s.active_platform = Some(crate::platform::Platform::Oopz);
     Ok(profile)
 }
 
@@ -322,6 +347,9 @@ where
             s.oopz_device_id = Some(updated.device_id.clone());
             s.oopz_gen = s.oopz_gen.wrapping_add(1);
             s.oopz = Some(crate::oopz::auth::OopzSession { cred: updated });
+            if s.active_platform.is_none() {
+                s.active_platform = Some(crate::platform::Platform::Oopz);
+            }
             Ok(OopzRestore::Ready { me: profile })
         }
         Err(AppError::Unauthorized(message)) => {
@@ -407,27 +435,48 @@ pub async fn oopz_login_password(
     complete_oopz_login(&state, device_id, login).await
 }
 
-async fn stop_test_if_logged_out(state: &Mutex<AppState>, voice: &VoiceState) -> AppResult<()> {
-    let mut slot = voice.0.lock().await;
-    let s = lock(state)?;
-    if s.token.is_none() && s.oopz.is_none() {
-        slot.stop_test();
+#[tauri::command]
+pub async fn set_active_platform(
+    platform: crate::platform::Platform,
+    state: State<'_, Mutex<AppState>>,
+) -> AppResult<()> {
+    let mut s = lock(&state)?;
+    let logged_in = match platform {
+        crate::platform::Platform::Kook => s.token.is_some(),
+        crate::platform::Platform::Oopz => s.oopz.is_some(),
+    };
+    if !logged_in {
+        return Err(AppError::NotLoggedIn);
     }
+    s.active_platform = Some(platform);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn oopz_logout(
+    app: tauri::AppHandle,
     state: State<'_, Mutex<AppState>>,
     voice: State<'_, VoiceState>,
 ) -> AppResult<()> {
-    let (old, cleared) = {
+    let (old, all_logged_out, cleared) = {
         let mut s = lock(&state)?;
+        super::stop_oopz_gateway(&mut s);
         s.oopz_gen = s.oopz_gen.wrapping_add(1);
         s.oopz_device_id = None;
-        (s.oopz.take(), crate::oopz::auth::clear())
+        s.oopz_cache.clear();
+        let old = s.oopz.take();
+        if s.active_platform == Some(crate::platform::Platform::Oopz) {
+            s.active_platform = s.token.as_ref().map(|_| crate::platform::Platform::Kook);
+        }
+        (old, s.token.is_none(), crate::oopz::auth::clear())
     };
-    let _ = stop_test_if_logged_out(&state, &voice).await;
+    let old_voice = {
+        let mut slot = voice.0.lock().await;
+        take_platform_voice_on_logout(&mut slot, crate::platform::Platform::Oopz, all_logged_out)
+    };
+    if let Some(v) = old_voice {
+        tokio::join!(super::stop_share(&app), v.leave());
+    }
     if let Some(session) = old
         && let Ok(api) = crate::oopz::api::OopzApi::with_auth(
             &session.cred.api_host,
@@ -439,6 +488,16 @@ pub async fn oopz_logout(
         let _ = api.exit().await;
     }
     cleared
+}
+
+#[cfg(test)]
+async fn stop_test_if_logged_out(state: &Mutex<AppState>, voice: &VoiceState) -> AppResult<()> {
+    let mut slot = voice.0.lock().await;
+    let s = lock(state)?;
+    if s.token.is_none() && s.oopz.is_none() {
+        slot.stop_test();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -840,5 +899,62 @@ mod tests {
         assert!(matches!(r2.unwrap(), OopzRestore::Ready { .. }));
         assert_eq!(max_active.load(Ordering::SeqCst), 1);
         assert_eq!(seen_sigs.lock().unwrap().as_slice(), ["sig-0", "sig-1"]);
+    }
+
+    #[tokio::test]
+    async fn kook_logout_preserves_active_oopz_voice_slot() {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let session = crate::voice::VoiceSession::spawn(
+            crate::platform::Platform::Oopz,
+            "voice-1".into(),
+            1,
+            std::sync::Arc::new(|_| {}),
+            crate::voice::MicPrefs::default(),
+            |_ctl, _sink, _prefs| async move {
+                let _ = done_rx.await;
+            },
+        );
+        let mut slot = super::super::VoiceSlot::default();
+        slot.talk.set(true);
+        slot.volumes.insert("peer-1".into(), 50);
+        slot.session = Some(session);
+
+        let mut state = AppState {
+            token: Some("kook-tok".into()),
+            oopz: Some(OopzSession {
+                cred: OopzCredential {
+                    uid: "u1".into(),
+                    signature: "sig".into(),
+                    device_id: "dev".into(),
+                    ..Default::default()
+                },
+            }),
+            ..AppState::default()
+        };
+        super::super::reset(&mut state);
+        let all_logged_out = state.oopz.is_none();
+        assert!(!all_logged_out);
+
+        let taken = take_platform_voice_on_logout(
+            &mut slot,
+            crate::platform::Platform::Kook,
+            all_logged_out,
+        );
+        assert!(taken.is_none());
+        assert!(slot.session.is_some());
+        assert_eq!(
+            slot.current_platform(),
+            Some(crate::platform::Platform::Oopz)
+        );
+        assert!(slot.talk.open());
+        assert_eq!(slot.volumes.get("peer-1").copied(), Some(50));
+
+        let taken_oopz =
+            take_platform_voice_on_logout(&mut slot, crate::platform::Platform::Oopz, true);
+        assert!(taken_oopz.is_some());
+        assert!(slot.session.is_none());
+        assert!(slot.volumes.is_empty());
+        let _ = done_tx.send(());
+        taken_oopz.unwrap().leave().await;
     }
 }

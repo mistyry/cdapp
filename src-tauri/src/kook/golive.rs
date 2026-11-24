@@ -218,6 +218,7 @@ impl ShareSignaling for Api {
             vendor,
             max_bitrate: got.max_bitrate,
             credentials,
+            rtc_user_id: None,
         })
     }
 
@@ -234,6 +235,8 @@ impl ShareSignaling for Api {
         Ok(WatchGrant {
             vendor: got.vendor,
             credentials: got.options,
+            rtc_user_id: None,
+            rtc_liver: None,
         })
     }
 

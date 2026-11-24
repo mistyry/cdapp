@@ -1,4 +1,14 @@
 use serde::Serialize;
+use serde_json::Value;
+use tauri::State;
+
+use super::AppState;
+#[cfg(windows)]
+use super::resolve_platform;
+#[cfg(windows)]
+use crate::error::AppError;
+use crate::error::AppResult;
+use crate::platform::Platform;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -8,9 +18,15 @@ pub enum ShareSdk {
 }
 
 #[tauri::command]
-pub async fn share_sdk_sync() -> crate::error::AppResult<ShareSdk> {
+pub async fn share_sdk_sync(
+    platform: Option<Platform>,
+    state: State<'_, std::sync::Mutex<AppState>>,
+) -> AppResult<ShareSdk> {
     #[cfg(windows)]
     {
+        if resolve_platform(&state, platform).ok() == Some(Platform::Oopz) {
+            return Ok(crate::share::agora_sdk::sync().await);
+        }
         let s = crate::share::volc_sdk::sync().await;
         if matches!(s, ShareSdk::Ready { .. }) {
             tauri::async_runtime::spawn(crate::share::agora_sdk::sync());
@@ -18,9 +34,40 @@ pub async fn share_sdk_sync() -> crate::error::AppResult<ShareSdk> {
         Ok(s)
     }
     #[cfg(not(windows))]
-    Ok(ShareSdk::Unavailable {
-        message: "当前系统暂不支持屏幕共享".into(),
-    })
+    {
+        let _ = (platform, state);
+        Ok(ShareSdk::Unavailable {
+            message: "当前系统暂不支持屏幕共享".into(),
+        })
+    }
+}
+
+#[tauri::command]
+pub async fn share_telemetry() -> AppResult<Value> {
+    #[cfg(windows)]
+    {
+        serde_json::to_value(crate::share::bridge::agora::telemetry())
+            .map_err(|e| AppError::Other(e.to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(serde_json::json!({
+            "pushing": false,
+            "watching": false,
+            "voiceActive": false,
+            "voiceUid": 0,
+            "voiceRttMs": 0,
+            "voiceTxKbps": 0,
+            "voiceRxKbps": 0,
+            "voiceTxLoss": 0,
+            "voiceRxLoss": 0,
+            "voicePcmInFrames": 0,
+            "voicePcmOutFrames": 0,
+            "pushKbps": 0,
+            "pushFps": 0,
+            "watchKbps": 0
+        }))
+    }
 }
 
 #[cfg(windows)]
@@ -37,7 +84,7 @@ mod win {
     use crate::error::{AppError, AppResult};
     use crate::share::bridge::{self, Source, SourceKind, volc};
     use crate::share::push::{Request, Session, ShareEvent, Sink};
-    use crate::share::signaling::Tier;
+    use crate::share::signaling::{Tier, Vendor};
 
     #[derive(Default)]
     pub struct ShareSlot {
@@ -69,16 +116,44 @@ mod win {
         audio: bool,
     }
 
-    fn ready() -> AppResult<()> {
-        match crate::share::volc_sdk::status() {
-            Some(crate::share::volc_sdk::Status::Ready { .. }) => Ok(()),
-            _ => Err(AppError::Other("屏幕共享组件不可用".into())),
+    fn volc_ready() -> bool {
+        matches!(
+            crate::share::volc_sdk::status(),
+            Some(crate::share::volc_sdk::Status::Ready { .. })
+        )
+    }
+
+    fn agora_ready() -> bool {
+        matches!(
+            crate::share::agora_sdk::status(),
+            Some(crate::share::agora_sdk::Status::Ready { .. })
+        )
+    }
+
+    fn ready_for(vendor: Vendor) -> AppResult<()> {
+        let ok = match vendor {
+            Vendor::Volc => volc_ready(),
+            Vendor::Agora => agora_ready(),
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(AppError::Other("屏幕共享组件不可用".into()))
+        }
+    }
+
+    async fn ensure_vendor_ready(vendor: Vendor) -> AppResult<()> {
+        match vendor {
+            Vendor::Agora => crate::share::agora_sdk::ensure_ready().await,
+            Vendor::Volc => ready_for(vendor),
         }
     }
 
     #[tauri::command]
     pub async fn share_preview_open() -> AppResult<()> {
-        ready()?;
+        if !volc_ready() {
+            return Ok(());
+        }
         tauri::async_runtime::spawn_blocking(volc::preview_open)
             .await
             .map_err(|e| AppError::Other(e.to_string()))?
@@ -87,7 +162,9 @@ mod win {
 
     #[tauri::command]
     pub async fn share_preview_close() -> AppResult<()> {
-        ready()?;
+        if !volc_ready() {
+            return Ok(());
+        }
         tauri::async_runtime::spawn_blocking(volc::preview_close)
             .await
             .map_err(|e| AppError::Other(e.to_string()))
@@ -95,20 +172,31 @@ mod win {
 
     #[tauri::command]
     pub async fn share_sources() -> AppResult<Vec<Source>> {
-        ready()?;
-        tauri::async_runtime::spawn_blocking(volc::sources)
-            .await
-            .map_err(|e| AppError::Other(e.to_string()))?
-            .map_err(|e| AppError::Other(e.to_string()))
+        if volc_ready() {
+            tauri::async_runtime::spawn_blocking(volc::sources)
+                .await
+                .map_err(|e| AppError::Other(e.to_string()))?
+                .map_err(|e| AppError::Other(e.to_string()))
+        } else {
+            tauri::async_runtime::spawn_blocking(crate::share::source::system_sources)
+                .await
+                .map_err(|e| AppError::Other(e.to_string()))
+        }
     }
 
     #[tauri::command]
     pub async fn share_thumbnail(kind: SourceKind, id: String) -> AppResult<Option<String>> {
-        ready()?;
         let id = bridge::parse_id(&id).map_err(|e| AppError::Other(e.to_string()))?;
-        tauri::async_runtime::spawn_blocking(move || crate::share::source::thumbnail(kind, id))
-            .await
-            .map_err(|e| AppError::Other(e.to_string()))
+        tauri::async_runtime::spawn_blocking(move || {
+            if volc_ready() {
+                crate::share::source::thumbnail(kind, id)
+                    .or_else(|| crate::share::source::system_thumbnail(kind, id))
+            } else {
+                crate::share::source::system_thumbnail(kind, id)
+            }
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))
     }
 
     #[tauri::command]
@@ -131,7 +219,6 @@ mod win {
         voice: State<'_, VoiceState>,
         share: State<'_, ShareState>,
     ) -> AppResult<u64> {
-        ready()?;
         let source_id =
             bridge::parse_id(&params.source_id).map_err(|e| AppError::Other(e.to_string()))?;
         let (platform, voice_ended, rebuilt) = {
@@ -149,6 +236,7 @@ mod win {
             .backend()
             .prepare_share(&state, &params.channel_id)
             .await?;
+        ensure_vendor_ready(prepared.vendor).await?;
         let mut slot = share.0.lock().await;
         if let Some(old) = slot.session.take() {
             old.stop().await;
@@ -265,7 +353,6 @@ mod win {
         watch: State<'_, WatchState>,
     ) -> AppResult<u64> {
         use crate::share::watch::{Request, Session, StateSink};
-        ready()?;
         let (platform, voice_ended, rebuilt) = {
             let slot = voice.0.lock().await;
             match slot
@@ -281,6 +368,14 @@ mod win {
             .backend()
             .prepare_watch(&state, &channel_id)
             .await?;
+        let watch_vendor = prepared.vendor.or_else(|| {
+            (liver == prepared.user_id)
+                .then(crate::share::push::live_vendor)
+                .flatten()
+        });
+        if let Some(vendor) = watch_vendor {
+            ensure_vendor_ready(vendor).await?;
+        }
         let mut slot = watch.0.lock().await;
         if let Some(old) = slot.session.take() {
             old.stop().await;

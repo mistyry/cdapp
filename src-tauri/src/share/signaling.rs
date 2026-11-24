@@ -47,12 +47,15 @@ pub struct LiveGrant {
     pub vendor: Vendor,
     pub max_bitrate: u64,
     pub credentials: RoomCredentials,
+    pub rtc_user_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchGrant {
     pub vendor: Vendor,
     pub credentials: RoomCredentials,
+    pub rtc_user_id: Option<String>,
+    pub rtc_liver: Option<String>,
 }
 
 #[async_trait::async_trait]

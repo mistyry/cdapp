@@ -21,7 +21,10 @@ ReleaseFn g_release = nullptr;
 SRWLOCK g_lock = SRWLOCK_INIT;
 IRtcEngineEx* g_engine = nullptr;
 IMediaEngine* g_media = nullptr;
+char g_engine_app_id[128] = {0};
 char g_log_file[MAX_PATH * 3] = {0};
+
+constexpr track_id_t kInvalidTrack = 0xFFFFFFFFu;
 
 bool g_pushing = false;
 char g_push_token[1024] = {0};
@@ -30,7 +33,7 @@ uid_t g_push_uid = 0;
 bool g_capturing = false;
 bool g_paused = false;
 bool g_pause_dirty = false;
-track_id_t g_track = 0;
+track_id_t g_track = kInvalidTrack;
 ScreenCaptureParameters g_cap;
 
 bool g_watching = false;
@@ -41,6 +44,28 @@ volatile LONG g_liver = 0;
 volatile LONG g_frozen = 0;
 volatile LONG g_watch_volume = 100;
 
+bool g_voice_active = false;
+volatile LONG g_voice_active_flag = 0;
+char g_voice_token[1024] = {0};
+char g_voice_channel[256] = {0};
+uid_t g_voice_uid = 0;
+track_id_t g_voice_track = kInvalidTrack;
+int g_voice_stream_id = 0;
+bool g_voice_stream_ready = false;
+volatile LONG g_voice_muted = 0;
+volatile LONG g_voice_deafened = 0;
+
+volatile LONG g_push_kbps = 0;
+volatile LONG g_push_fps = 0;
+volatile LONG g_watch_kbps = 0;
+volatile LONG g_v_rtt = 0;
+volatile LONG g_v_tx_kbps = 0;
+volatile LONG g_v_rx_kbps = 0;
+volatile LONG g_v_tx_loss = 0;
+volatile LONG g_v_rx_loss = 0;
+volatile LONGLONG g_v_pcm_in = 0;
+volatile LONGLONG g_v_pcm_out = 0;
+
 SRWLOCK g_cb_lock = SRWLOCK_INIT;
 volc_event_fn g_push_cb = nullptr;
 void* g_push_user = nullptr;
@@ -49,6 +74,13 @@ volc_event_fn g_watch_cb = nullptr;
 volc_frame_fn g_frame = nullptr;
 void* g_watch_user = nullptr;
 char g_frame_channel[256] = {0};
+
+SRWLOCK g_vcb_lock = SRWLOCK_INIT;
+volc_event_fn g_voice_cb = nullptr;
+agora_voice_pcm_fn g_voice_pcm_cb = nullptr;
+agora_voice_data_fn g_voice_data_cb = nullptr;
+void* g_voice_user = nullptr;
+char g_voice_cb_channel[256] = {0};
 
 SRWLOCK g_ocb_lock = SRWLOCK_INIT;
 bool g_own = false;
@@ -105,6 +137,12 @@ void wemit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d 
     ReleaseSRWLockShared(&g_cb_lock);
 }
 
+void vemit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0) {
+    AcquireSRWLockShared(&g_vcb_lock);
+    if (g_voice_cb) g_voice_cb(g_voice_user, kind, a, b, c, d);
+    ReleaseSRWLockShared(&g_vcb_lock);
+}
+
 void copy_str(char* dst, size_t cap, const char* src) { lstrcpynA(dst, src ? src : "", static_cast<int>(cap)); }
 
 void set_push_cb(volc_event_fn cb, void* user) {
@@ -124,6 +162,17 @@ void set_watch_cb(volc_event_fn cb, volc_frame_fn frame, void* user, const char*
     ReleaseSRWLockExclusive(&g_cb_lock);
 }
 
+void set_voice_cb(volc_event_fn cb, agora_voice_pcm_fn pcm_cb, agora_voice_data_fn data_cb, void* user,
+                  const char* channel) {
+    AcquireSRWLockExclusive(&g_vcb_lock);
+    g_voice_cb = cb;
+    g_voice_pcm_cb = pcm_cb;
+    g_voice_data_cb = data_cb;
+    g_voice_user = user;
+    copy_str(g_voice_cb_channel, sizeof g_voice_cb_channel, channel);
+    ReleaseSRWLockExclusive(&g_vcb_lock);
+}
+
 bool parse_uid(const char* s, uid_t* out) {
     if (!s || !*s) return false;
     unsigned long long v = 0;
@@ -138,14 +187,7 @@ bool parse_uid(const char* s, uid_t* out) {
 
 bool is_screen(VIDEO_SOURCE_TYPE s) { return s == VIDEO_SOURCE_SCREEN_PRIMARY; }
 
-struct PushHandler : IRtcEngineEventHandler {
-    void onJoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
-    void onRejoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
-    void onError(int err, const char*) override { pemit(SHARE_EV_ERROR, err); }
-    void onTokenPrivilegeWillExpire(const char*) override { pemit(SHARE_EV_TOKEN_WILL_EXPIRE); }
-    void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
-        if (state == CONNECTION_STATE_FAILED) pemit(SHARE_EV_ROOM_STATE, -10000 - static_cast<int32_t>(reason));
-    }
+struct InitHandler : IRtcEngineEventHandler {
     void onFirstLocalVideoFrame(VIDEO_SOURCE_TYPE source, int width, int height, int) override {
         if (is_screen(source)) pemit(SHARE_EV_FIRST_FRAME, width, height);
     }
@@ -161,19 +203,155 @@ struct PushHandler : IRtcEngineEventHandler {
         pemit(SHARE_EV_VIDEO_STATE, state, reason);
     }
     void onLocalVideoStats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s) override {
-        if (is_screen(source))
-            pemit(SHARE_EV_STATS, s.sentBitrate, s.encoderOutputFrameRate, s.encodedFrameWidth, s.encodedFrameHeight);
+        if (!is_screen(source)) return;
+        InterlockedExchange(&g_push_kbps, static_cast<LONG>(s.sentBitrate));
+        InterlockedExchange(&g_push_fps, static_cast<LONG>(s.encoderOutputFrameRate));
+        pemit(SHARE_EV_STATS, s.sentBitrate, s.encoderOutputFrameRate, s.encodedFrameWidth, s.encodedFrameHeight);
+    }
+} g_init_handler;
+
+struct PushHandler : IRtcEngineEventHandler {
+    void onJoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
+    void onRejoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
+    void onError(int err, const char*) override { pemit(SHARE_EV_ERROR, err); }
+    void onTokenPrivilegeWillExpire(const char*) override { pemit(SHARE_EV_TOKEN_WILL_EXPIRE); }
+    void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
+        if (state == CONNECTION_STATE_FAILED) pemit(SHARE_EV_ROOM_STATE, -10000 - static_cast<int32_t>(reason));
     }
 } g_push_handler;
 
-RtcConnection watch_conn();
+struct VoiceHandler : IRtcEngineEventHandler {
+    void onJoinChannelSuccess(const char*, uid_t uid, int) override {
+        vemit(AGORA_VEV_JOINED, static_cast<int32_t>(uid));
+    }
+    void onRejoinChannelSuccess(const char*, uid_t uid, int) override {
+        vemit(AGORA_VEV_REJOINED, static_cast<int32_t>(uid));
+    }
+    void onLeaveChannel(const RtcStats& s) override {
+        vemit(AGORA_VEV_LEAVE, static_cast<int32_t>(s.duration));
+    }
+    void onError(int err, const char*) override { vemit(AGORA_VEV_ERROR, err); }
+    void onTokenPrivilegeWillExpire(const char*) override { vemit(AGORA_VEV_TOKEN_WILL_EXPIRE); }
+    void onRequestToken() override { vemit(AGORA_VEV_REQUEST_TOKEN); }
+    void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
+        vemit(AGORA_VEV_CONNECTION_STATE, static_cast<int32_t>(state), static_cast<int32_t>(reason));
+    }
+    void onUserJoined(uid_t uid, int) override {
+        vemit(AGORA_VEV_USER_JOINED, static_cast<int32_t>(uid));
+    }
+    void onUserOffline(uid_t uid, USER_OFFLINE_REASON_TYPE reason) override {
+        vemit(AGORA_VEV_USER_OFFLINE, static_cast<int32_t>(uid), static_cast<int32_t>(reason));
+    }
+    void onAudioVolumeIndication(const AudioVolumeInfo* speakers, unsigned int speakerNumber,
+                                 int totalVolume) override {
+        if (!speakers) return;
+        for (unsigned int i = 0; i < speakerNumber; i++) {
+            vemit(AGORA_VEV_VOLUME, static_cast<int32_t>(speakers[i].uid),
+                  static_cast<int32_t>(speakers[i].volume), static_cast<int32_t>(speakers[i].vad),
+                  static_cast<int32_t>(totalVolume));
+        }
+    }
+    void onRtcStats(const RtcStats& s) override {
+        InterlockedExchange(&g_v_rtt, static_cast<LONG>(s.lastmileDelay));
+        InterlockedExchange(&g_v_tx_kbps, static_cast<LONG>(s.txAudioKBitRate));
+        InterlockedExchange(&g_v_rx_kbps, static_cast<LONG>(s.rxAudioKBitRate));
+        InterlockedExchange(&g_v_tx_loss, static_cast<LONG>(s.txPacketLossRate));
+        InterlockedExchange(&g_v_rx_loss, static_cast<LONG>(s.rxPacketLossRate));
+        vemit(AGORA_VEV_RTC_STATS, static_cast<int32_t>(s.lastmileDelay),
+              static_cast<int32_t>(s.txAudioKBitRate), static_cast<int32_t>(s.rxAudioKBitRate),
+              static_cast<int32_t>(s.txPacketLossRate));
+    }
+    void onNetworkQuality(uid_t uid, int txQuality, int rxQuality) override {
+        vemit(AGORA_VEV_NETWORK_QUALITY, static_cast<int32_t>(uid), txQuality, rxQuality);
+    }
+    void onLocalAudioStats(const LocalAudioStats& s) override {
+        vemit(AGORA_VEV_LOCAL_AUDIO_STATS, s.sentBitrate, static_cast<int32_t>(s.txPacketLossRate));
+    }
+    void onRemoteAudioStats(const RemoteAudioStats& s) override {
+        vemit(AGORA_VEV_REMOTE_AUDIO_STATS, static_cast<int32_t>(s.uid), s.receivedBitrate,
+              s.audioLossRate, s.jitterBufferDelay);
+    }
+    void onStreamMessage(uid_t uid, int streamId, const char* data, size_t length, uint64_t) override {
+        AcquireSRWLockShared(&g_vcb_lock);
+        if (g_voice_data_cb && data && length > 0) {
+            g_voice_data_cb(g_voice_user, static_cast<uint32_t>(uid), static_cast<int32_t>(streamId),
+                            reinterpret_cast<const uint8_t*>(data), static_cast<int32_t>(length));
+        }
+        ReleaseSRWLockShared(&g_vcb_lock);
+    }
+} g_voice_handler;
+
+struct AudioObserver : IAudioFrameObserver {
+    bool onRecordAudioFrame(const char*, AudioFrame&) override { return true; }
+    bool onPlaybackAudioFrame(const char* channelId, AudioFrame& audioFrame) override {
+        if (InterlockedCompareExchange(&g_voice_active_flag, 0, 0) == 0 || !channelId || !audioFrame.buffer ||
+            audioFrame.samplesPerChannel <= 0 || audioFrame.channels <= 0 || audioFrame.bytesPerSample <= 0) {
+            return true;
+        }
+        bool match = false;
+        AcquireSRWLockShared(&g_vcb_lock);
+        match = lstrcmpA(channelId, g_voice_cb_channel) == 0;
+        ReleaseSRWLockShared(&g_vcb_lock);
+        if (match) {
+            const size_t bytes = static_cast<size_t>(audioFrame.samplesPerChannel) *
+                                 static_cast<size_t>(audioFrame.channels) *
+                                 static_cast<size_t>(audioFrame.bytesPerSample);
+            SecureZeroMemory(audioFrame.buffer, bytes);
+        }
+        return true;
+    }
+    bool onMixedAudioFrame(const char*, AudioFrame&) override { return true; }
+    bool onEarMonitoringAudioFrame(AudioFrame&) override { return true; }
+    bool onPlaybackAudioFrameBeforeMixing(const char* channelId, rtc::uid_t uid, AudioFrame& audioFrame) override {
+        if (InterlockedCompareExchange(&g_voice_active_flag, 0, 0) == 0 ||
+            InterlockedCompareExchange(&g_voice_deafened, 0, 0) != 0 || !channelId || !audioFrame.buffer ||
+            audioFrame.type != FRAME_TYPE_PCM16 || audioFrame.samplesPerChannel <= 0) {
+            return true;
+        }
+        AcquireSRWLockShared(&g_vcb_lock);
+        if (g_voice_pcm_cb && lstrcmpA(channelId, g_voice_cb_channel) == 0) {
+            InterlockedIncrement64(&g_v_pcm_out);
+            g_voice_pcm_cb(g_voice_user, static_cast<uint32_t>(uid), static_cast<const int16_t*>(audioFrame.buffer),
+                           audioFrame.samplesPerChannel, audioFrame.samplesPerSec, audioFrame.channels);
+        }
+        ReleaseSRWLockShared(&g_vcb_lock);
+        return true;
+    }
+    int getObservedAudioFramePosition() override {
+        return AUDIO_FRAME_POSITION_PLAYBACK | AUDIO_FRAME_POSITION_BEFORE_MIXING;
+    }
+    AudioParams getPlaybackAudioParams() override {
+        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_WRITE, 480);
+    }
+    AudioParams getRecordAudioParams() override {
+        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 480);
+    }
+    AudioParams getMixedAudioParams() override {
+        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 480);
+    }
+    AudioParams getEarMonitoringAudioParams() override {
+        return AudioParams(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_ONLY, 480);
+    }
+} g_audio_observer;
+
+SRWLOCK g_watch_vol_lock = SRWLOCK_INIT;
+IRtcEngineEx* g_watch_vol_engine = nullptr;
+char g_watch_vol_channel[256] = {0};
+uid_t g_watch_vol_uid = 0;
 
 void apply_watch_volume(int32_t why) {
-    IRtcEngineEx* e = g_engine;
-    if (!e) return;
+    int raw = 0;
+    bool applied = false;
     const LONG v = InterlockedCompareExchange(&g_watch_volume, 0, 0);
-    const int raw = e->adjustUserPlaybackSignalVolumeEx(liver(), static_cast<int>(v), watch_conn());
-    wemit(SHARE_WEV_VOLUME, raw, static_cast<int32_t>(v), why);
+    const uid_t lv = liver();
+    AcquireSRWLockShared(&g_watch_vol_lock);
+    if (g_watch_vol_engine && g_watch_vol_channel[0] && lv != 0) {
+        const RtcConnection conn(g_watch_vol_channel, g_watch_vol_uid);
+        raw = g_watch_vol_engine->adjustUserPlaybackSignalVolumeEx(lv, static_cast<int>(v), conn);
+        applied = true;
+    }
+    ReleaseSRWLockShared(&g_watch_vol_lock);
+    if (applied) wemit(SHARE_WEV_VOLUME, raw, static_cast<int32_t>(v), why);
 }
 
 struct WatchHandler : IRtcEngineEventHandler {
@@ -206,6 +384,7 @@ struct WatchHandler : IRtcEngineEventHandler {
     }
     void onRemoteVideoStats(const RemoteVideoStats& s) override {
         if (s.uid != liver()) return;
+        InterlockedExchange(&g_watch_kbps, static_cast<LONG>(s.receivedBitrate));
         const LONG total = s.totalFrozenTime > 0 ? s.totalFrozenTime : 0;
         const LONG prev = InterlockedExchange(&g_frozen, total);
         wemit(SHARE_WEV_STATS, s.receivedBitrate, s.width, s.height, total >= prev ? total - prev : total);
@@ -285,13 +464,32 @@ void end_own() {
     set_ocb(nullptr, nullptr, nullptr);
 }
 
+void release_engine_now() {
+    if (!g_engine) return;
+    if (g_media) {
+        g_media->registerAudioFrameObserver(nullptr);
+        g_media->registerVideoEncodedFrameObserver(nullptr);
+    }
+    g_media = nullptr;
+    g_release(nullptr);
+    g_engine = nullptr;
+    g_engine_app_id[0] = 0;
+}
+
 int32_t ensure_engine(const char* app_id, int* raw) {
-    if (g_engine) return SHARE_OK;
+    if (!app_id || !*app_id || lstrlenA(app_id) >= static_cast<int>(sizeof g_engine_app_id)) {
+        return SHARE_ERR_ENGINE;
+    }
+    if (g_engine) {
+        if (lstrcmpA(g_engine_app_id, app_id) == 0) return SHARE_OK;
+        if (g_pushing || g_watching || g_voice_active) return SHARE_ERR_ENGINE;
+        release_engine_now();
+    }
     if (!g_create) return SHARE_ERR_NOT_STARTED;
     g_engine = static_cast<IRtcEngineEx*>(g_create());
     RtcEngineContext ctx;
     ctx.appId = app_id;
-    ctx.eventHandler = &g_push_handler;
+    ctx.eventHandler = &g_init_handler;
     ctx.channelProfile = CHANNEL_PROFILE_LIVE_BROADCASTING;
     if (g_log_file[0]) {
         ctx.logConfig.filePath = g_log_file;
@@ -301,8 +499,11 @@ int32_t ensure_engine(const char* app_id, int* raw) {
     if (*raw != 0) {
         if (g_engine) g_release(nullptr);
         g_engine = nullptr;
+        g_engine_app_id[0] = 0;
         return SHARE_ERR_ENGINE;
     }
+    copy_str(g_engine_app_id, sizeof g_engine_app_id, app_id);
+    g_engine->enableAudio();
     g_engine->enableVideo();
     g_engine->queryInterface(AGORA_IID_MEDIA_ENGINE, reinterpret_cast<void**>(&g_media));
     if (g_media) g_media->registerVideoEncodedFrameObserver(&g_encoded);
@@ -310,14 +511,23 @@ int32_t ensure_engine(const char* app_id, int* raw) {
 }
 
 void release_if_idle() {
-    if (g_pushing || g_watching || !g_engine) return;
-    if (g_media) g_media->registerVideoEncodedFrameObserver(nullptr);
-    g_media = nullptr;
-    g_release(nullptr);
-    g_engine = nullptr;
+    if (g_pushing || g_watching || g_voice_active || !g_engine) return;
+    release_engine_now();
 }
 
+RtcConnection push_conn() { return RtcConnection(g_push_channel, g_push_uid); }
+
 RtcConnection watch_conn() { return RtcConnection(g_watch_channel, g_watch_uid); }
+
+RtcConnection voice_conn() { return RtcConnection(g_voice_channel, g_voice_uid); }
+
+void clear_watch_vol_target() {
+    AcquireSRWLockExclusive(&g_watch_vol_lock);
+    g_watch_vol_engine = nullptr;
+    g_watch_vol_channel[0] = 0;
+    g_watch_vol_uid = 0;
+    ReleaseSRWLockExclusive(&g_watch_vol_lock);
+}
 
 int join_watch() {
     ChannelMediaOptions o;
@@ -328,8 +538,16 @@ int join_watch() {
     o.publishMicrophoneTrack = false;
     o.publishScreenTrack = false;
     InterlockedExchange(&g_frozen, 0);
+    AcquireSRWLockExclusive(&g_watch_vol_lock);
+    g_watch_vol_engine = g_engine;
+    copy_str(g_watch_vol_channel, sizeof g_watch_vol_channel, g_watch_channel);
+    g_watch_vol_uid = g_watch_uid;
+    ReleaseSRWLockExclusive(&g_watch_vol_lock);
     const int raw = g_engine->joinChannelEx(g_watch_token, watch_conn(), o, &g_watch_handler);
-    if (raw != 0) return raw;
+    if (raw != 0) {
+        clear_watch_vol_target();
+        return raw;
+    }
     VideoSubscriptionOptions so;
     so.encodedFrameOnly = true;
     so.type = VIDEO_STREAM_HIGH;
@@ -339,10 +557,16 @@ int join_watch() {
 }
 
 void stop_watch() {
+    clear_watch_vol_target();
     set_watch_cb(nullptr, nullptr, nullptr, nullptr);
     if (g_engine && g_watching) g_engine->leaveChannelEx(watch_conn());
+    AcquireSRWLockExclusive(&g_watch_vol_lock);
+    ReleaseSRWLockExclusive(&g_watch_vol_lock);
     g_watching = false;
+    g_watch_channel[0] = 0;
+    g_watch_uid = 0;
     InterlockedExchange(&g_liver, 0);
+    InterlockedExchange(&g_watch_kbps, 0);
     SecureZeroMemory(g_watch_token, sizeof g_watch_token);
     release_if_idle();
 }
@@ -350,19 +574,52 @@ void stop_watch() {
 void stop_push() {
     end_own();
     set_push_cb(nullptr, nullptr);
-    if (g_engine && g_pushing) {
+    if (g_engine) {
         if (g_capturing) g_engine->stopScreenCapture();
-        g_engine->leaveChannel();
-        if (g_track && g_media) g_media->destroyCustomAudioTrack(g_track);
+        if (g_pushing) g_engine->leaveChannelEx(push_conn());
+        if (g_track != kInvalidTrack && g_media) g_media->destroyCustomAudioTrack(g_track);
     }
     g_capturing = false;
     g_paused = false;
     g_pause_dirty = false;
-    g_track = 0;
+    g_track = kInvalidTrack;
     g_pushing = false;
+    g_push_channel[0] = 0;
+    g_push_uid = 0;
+    InterlockedExchange(&g_push_kbps, 0);
+    InterlockedExchange(&g_push_fps, 0);
     SecureZeroMemory(g_push_token, sizeof g_push_token);
     release_if_idle();
 }
+
+void cleanup_voice(bool leave) {
+    InterlockedExchange(&g_voice_active_flag, 0);
+    set_voice_cb(nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (g_engine) {
+        if (leave) g_engine->leaveChannelEx(voice_conn());
+        if (g_media) g_media->registerAudioFrameObserver(nullptr);
+        if (g_voice_track != kInvalidTrack && g_media) g_media->destroyCustomAudioTrack(g_voice_track);
+    }
+    g_voice_track = kInvalidTrack;
+    g_voice_stream_id = 0;
+    g_voice_stream_ready = false;
+    g_voice_active = false;
+    g_voice_uid = 0;
+    InterlockedExchange(&g_voice_muted, 0);
+    InterlockedExchange(&g_voice_deafened, 0);
+    InterlockedExchange(&g_v_rtt, 0);
+    InterlockedExchange(&g_v_tx_kbps, 0);
+    InterlockedExchange(&g_v_rx_kbps, 0);
+    InterlockedExchange(&g_v_tx_loss, 0);
+    InterlockedExchange(&g_v_rx_loss, 0);
+    InterlockedExchange64(&g_v_pcm_in, 0);
+    InterlockedExchange64(&g_v_pcm_out, 0);
+    SecureZeroMemory(g_voice_token, sizeof g_voice_token);
+    SecureZeroMemory(g_voice_channel, sizeof g_voice_channel);
+    release_if_idle();
+}
+
+void stop_voice() { cleanup_voice(g_voice_active); }
 
 bool monitor_rect(uint64_t id, rtc::Rectangle* out) {
     MONITORINFO mi;
@@ -461,6 +718,7 @@ extern "C" int32_t agora_watch_rejoin(int32_t* sdk_rc) {
     int raw = 0;
     AcquireSRWLockExclusive(&g_lock);
     if (g_engine && g_watching) {
+        clear_watch_vol_target();
         g_engine->leaveChannelEx(watch_conn());
         raw = join_watch();
         rc = raw == 0 ? SHARE_OK : SHARE_ERR_JOIN;
@@ -526,7 +784,6 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
             stop_push();
         } else {
             set_push_cb(cb, user);
-            g_pushing = true;
             if (live->audio && g_media) {
                 AudioTrackConfig tc;
                 tc.enableLocalPlayback = false;
@@ -539,11 +796,12 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
             o.publishCameraTrack = false;
             o.publishMicrophoneTrack = false;
             o.publishScreenTrack = false;
-            raw = g_engine->joinChannel(g_push_token, g_push_channel, g_push_uid, o);
+            raw = g_engine->joinChannelEx(g_push_token, push_conn(), o, &g_push_handler);
             if (raw != 0) {
                 stop_push();
                 rc = SHARE_ERR_JOIN;
             } else {
+                g_pushing = true;
                 g_cap = ScreenCaptureParameters();
                 g_cap.dimensions = VideoDimensions(live->width, live->height);
                 g_cap.frameRate = live->frame_rate;
@@ -576,13 +834,13 @@ extern "C" int32_t agora_publish(int32_t* sdk_rc) {
     if (g_engine && g_pushing) {
         ChannelMediaOptions o;
         o.publishScreenTrack = true;
-        if (g_track) {
+        if (g_track != kInvalidTrack) {
             o.publishCustomAudioTrack = true;
             o.publishCustomAudioTrackId = static_cast<int>(g_track);
         }
-        raw = g_engine->updateChannelMediaOptions(o);
+        raw = g_engine->updateChannelMediaOptionsEx(o, push_conn());
         rc = raw == 0 ? SHARE_OK : SHARE_ERR_PUBLISH;
-        if (raw == 0 && g_track) {
+        if (raw == 0 && g_track != kInvalidTrack) {
             AcquireSRWLockExclusive(&g_cb_lock);
             g_audio = true;
             ReleaseSRWLockExclusive(&g_cb_lock);
@@ -615,7 +873,9 @@ extern "C" int32_t agora_token(const char* token, int32_t* sdk_rc) {
     AcquireSRWLockExclusive(&g_lock);
     if (g_engine && g_pushing) {
         copy_str(g_push_token, sizeof g_push_token, token);
-        raw = g_engine->renewToken(g_push_token);
+        ChannelMediaOptions o;
+        o.token = g_push_token;
+        raw = g_engine->updateChannelMediaOptionsEx(o, push_conn());
         rc = raw == 0 ? SHARE_OK : SHARE_ERR_TOKEN;
     }
     ReleaseSRWLockExclusive(&g_lock);
@@ -638,11 +898,12 @@ extern "C" int32_t agora_pause(int32_t paused, int32_t* sdk_rc) {
         if ((paused != 0) != g_paused || g_pause_dirty) {
             const bool next = paused != 0;
             g_pause_dirty = true;
-            raw = g_engine->muteLocalVideoStream(next);
+            const RtcConnection conn = push_conn();
+            raw = g_engine->muteLocalVideoStreamEx(next, conn);
             if (raw == 0) {
-                raw = g_engine->muteLocalAudioStream(next);
+                raw = g_engine->muteLocalAudioStreamEx(next, conn);
                 if (raw != 0) {
-                    const int rollback = g_engine->muteLocalVideoStream(g_paused);
+                    const int rollback = g_engine->muteLocalVideoStreamEx(g_paused, conn);
                     if (rollback != 0) raw = rollback;
                 }
             }
@@ -707,7 +968,7 @@ extern "C" int32_t agora_push_audio(const int16_t* pcm, int32_t frames, int32_t*
         AcquireSRWLockShared(&g_cb_lock);
         const bool on = g_audio;
         ReleaseSRWLockShared(&g_cb_lock);
-        if (on && g_media && g_pushing) {
+        if (on && g_media && g_pushing && g_track != kInvalidTrack) {
             IAudioFrameObserverBase::AudioFrame f;
             f.type = IAudioFrameObserverBase::FRAME_TYPE_PCM16;
             f.samplesPerChannel = frames;
@@ -722,4 +983,220 @@ extern "C" int32_t agora_push_audio(const int16_t* pcm, int32_t frames, int32_t*
     }
     if (sdk_rc) *sdk_rc = raw;
     return rc;
+}
+
+extern "C" int32_t agora_voice_join(const agora_voice* cfg, volc_event_fn cb, agora_voice_pcm_fn pcm_cb,
+                                    agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc) {
+    int32_t rc = SHARE_OK;
+    int raw = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    uid_t uid = 0;
+    if (!cfg || g_voice_active) {
+        rc = SHARE_ERR_STATE;
+    } else if (!parse_uid(cfg->uid, &uid) || !cfg->room || !*cfg->room) {
+        rc = SHARE_ERR_SOURCE;
+    } else {
+        g_voice_uid = uid;
+        copy_str(g_voice_channel, sizeof g_voice_channel, cfg->room);
+        copy_str(g_voice_token, sizeof g_voice_token, cfg->token);
+        rc = ensure_engine(cfg->app_id, &raw);
+        if (rc != SHARE_OK) {
+            stop_voice();
+        } else {
+            g_engine->enableAudio();
+            g_engine->setPlaybackAudioFrameParameters(48000, 1, RAW_AUDIO_FRAME_OP_MODE_READ_WRITE, 480);
+            g_engine->setPlaybackAudioFrameBeforeMixingParameters(48000, 1, 480);
+            if (!g_media) {
+                stop_voice();
+                rc = SHARE_ERR_ENGINE;
+            } else {
+                raw = g_media->registerAudioFrameObserver(&g_audio_observer);
+                if (raw != 0) {
+                    stop_voice();
+                    rc = SHARE_ERR_AUDIO;
+                } else {
+                    AudioTrackConfig tc;
+                    tc.enableLocalPlayback = false;
+                    tc.enableAudioProcessing = false;
+                    g_voice_track = g_media->createCustomAudioTrack(AUDIO_TRACK_MIXABLE, tc);
+                    if (g_voice_track == kInvalidTrack) {
+                        stop_voice();
+                        rc = SHARE_ERR_AUDIO;
+                    } else {
+                        set_voice_cb(cb, pcm_cb, data_cb, user, g_voice_channel);
+                        g_voice_active = true;
+                        InterlockedExchange(&g_voice_active_flag, 1);
+                        InterlockedExchange(&g_voice_muted, 0);
+                        InterlockedExchange(&g_voice_deafened, 0);
+                        ChannelMediaOptions o;
+                        o.clientRoleType = CLIENT_ROLE_BROADCASTER;
+                        o.autoSubscribeAudio = true;
+                        o.autoSubscribeVideo = false;
+                        o.publishCameraTrack = false;
+                        o.publishMicrophoneTrack = false;
+                        o.publishScreenTrack = false;
+                        o.publishCustomAudioTrack = true;
+                        o.publishCustomAudioTrackId = static_cast<int>(g_voice_track);
+                        o.enableAudioRecordingOrPlayout = true;
+                        raw = g_engine->joinChannelEx(g_voice_token, voice_conn(), o, &g_voice_handler);
+                        if (raw != 0) {
+                            cleanup_voice(false);
+                            rc = SHARE_ERR_JOIN;
+                        } else {
+                            g_engine->enableAudioVolumeIndicationEx(200, 3, true, voice_conn());
+                            int sid = 0;
+                            if (g_engine->createDataStreamEx(&sid, true, true, voice_conn()) == 0) {
+                                g_voice_stream_id = sid;
+                                g_voice_stream_ready = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" void agora_voice_leave(void) {
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_voice_active) stop_voice();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+extern "C" int32_t agora_voice_token(const char* token, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_engine && g_voice_active && token) {
+        copy_str(g_voice_token, sizeof g_voice_token, token);
+        ChannelMediaOptions o;
+        o.token = g_voice_token;
+        raw = g_engine->updateChannelMediaOptionsEx(o, voice_conn());
+        rc = raw == 0 ? SHARE_OK : SHARE_ERR_TOKEN;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" int32_t agora_voice_push_pcm(const int16_t* pcm, int32_t samples, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    if (TryAcquireSRWLockShared(&g_lock)) {
+        if (g_voice_active && g_media && g_voice_track != kInvalidTrack && pcm && samples > 0) {
+            if (InterlockedCompareExchange(&g_voice_muted, 0, 0) != 0) {
+                rc = SHARE_OK;
+            } else {
+                int32_t off = 0;
+                rc = SHARE_OK;
+                while (off < samples) {
+                    const int32_t chunk = (samples - off) >= 480 ? 480 : (samples - off);
+                    IAudioFrameObserverBase::AudioFrame f;
+                    f.type = IAudioFrameObserverBase::FRAME_TYPE_PCM16;
+                    f.samplesPerChannel = chunk;
+                    f.bytesPerSample = TWO_BYTES_PER_SAMPLE;
+                    f.channels = 1;
+                    f.samplesPerSec = 48000;
+                    f.buffer = const_cast<int16_t*>(pcm + off);
+                    raw = g_media->pushAudioFrame(&f, g_voice_track);
+                    if (raw != 0) {
+                        rc = SHARE_ERR_AUDIO;
+                        break;
+                    }
+                    InterlockedIncrement64(&g_v_pcm_in);
+                    off += chunk;
+                }
+            }
+        }
+        ReleaseSRWLockShared(&g_lock);
+    }
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" int32_t agora_voice_set_mic_mute(int32_t muted, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_engine && g_voice_active) {
+        const bool m = muted != 0;
+        InterlockedExchange(&g_voice_muted, m ? 1 : 0);
+        const RtcConnection conn = voice_conn();
+        raw = g_engine->muteLocalAudioStreamEx(m, conn);
+        if (raw == 0 && g_voice_track != kInvalidTrack) {
+            ChannelMediaOptions o;
+            o.publishCustomAudioTrack = !m;
+            o.publishCustomAudioTrackId = static_cast<int>(g_voice_track);
+            raw = g_engine->updateChannelMediaOptionsEx(o, conn);
+        }
+        rc = raw == 0 ? SHARE_OK : SHARE_ERR_AUDIO;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" int32_t agora_voice_set_deafen(int32_t deafened, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_engine && g_voice_active) {
+        const bool d = deafened != 0;
+        InterlockedExchange(&g_voice_deafened, d ? 1 : 0);
+        raw = g_engine->muteAllRemoteAudioStreamsEx(d, voice_conn());
+        rc = raw == 0 ? SHARE_OK : SHARE_ERR_AUDIO;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" int32_t agora_voice_send_data(const uint8_t* data, int32_t len, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_engine && g_voice_active && data && len > 0) {
+        const RtcConnection conn = voice_conn();
+        if (!g_voice_stream_ready) {
+            int sid = 0;
+            raw = g_engine->createDataStreamEx(&sid, true, true, conn);
+            if (raw == 0) {
+                g_voice_stream_id = sid;
+                g_voice_stream_ready = true;
+            } else {
+                rc = SHARE_ERR_DATA_STREAM;
+            }
+        }
+        if (g_voice_stream_ready) {
+            raw = g_engine->sendStreamMessageEx(g_voice_stream_id, reinterpret_cast<const char*>(data),
+                                                static_cast<size_t>(len), conn);
+            rc = raw == 0 ? SHARE_OK : SHARE_ERR_DATA_STREAM;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
+}
+
+extern "C" void agora_telemetry(agora_telemetry_snapshot* out) {
+    if (!out) return;
+    AcquireSRWLockShared(&g_lock);
+    out->pushing = g_pushing ? 1 : 0;
+    out->watching = g_watching ? 1 : 0;
+    out->voice_active = g_voice_active ? 1 : 0;
+    out->voice_uid = static_cast<uint32_t>(g_voice_uid);
+    ReleaseSRWLockShared(&g_lock);
+    out->voice_rtt_ms = static_cast<int32_t>(InterlockedCompareExchange(&g_v_rtt, 0, 0));
+    out->voice_tx_kbps = static_cast<int32_t>(InterlockedCompareExchange(&g_v_tx_kbps, 0, 0));
+    out->voice_rx_kbps = static_cast<int32_t>(InterlockedCompareExchange(&g_v_rx_kbps, 0, 0));
+    out->voice_tx_loss = static_cast<int32_t>(InterlockedCompareExchange(&g_v_tx_loss, 0, 0));
+    out->voice_rx_loss = static_cast<int32_t>(InterlockedCompareExchange(&g_v_rx_loss, 0, 0));
+    out->voice_pcm_in_frames = static_cast<uint64_t>(InterlockedCompareExchange64(&g_v_pcm_in, 0, 0));
+    out->voice_pcm_out_frames = static_cast<uint64_t>(InterlockedCompareExchange64(&g_v_pcm_out, 0, 0));
+    out->push_kbps = static_cast<int32_t>(InterlockedCompareExchange(&g_push_kbps, 0, 0));
+    out->push_fps = static_cast<int32_t>(InterlockedCompareExchange(&g_push_fps, 0, 0));
+    out->watch_kbps = static_cast<int32_t>(InterlockedCompareExchange(&g_watch_kbps, 0, 0));
 }

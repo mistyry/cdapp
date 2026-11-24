@@ -1,12 +1,12 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
 import { CirclePlus, FileText, Image, Smile, Users, X } from "lucide-solid";
-import { canSend, cancelUpload, dmKey, dmOf, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, sendBlock, jumpLatest, loadHistory, loadNewer, loadOlder, openPlatformLogin, retry, selectGuild, session, verify } from "../../stores/session";
+import { canSend, cancelUpload, dmKey, dmOf, dmPlatform, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
 import MessageList from "../message/MessageList";
 import EmojiInput, { type EmojiInputApi } from "../message/EmojiInput";
 import EmojiPicker from "../message/EmojiPicker";
 import Kmd from "../message/Kmd";
-import { KookHash } from "../common/icons";
+import { HomeIcon, KookHash, VoiceIcon } from "../common/icons";
 import { MessageSkeleton } from "../common/Skeleton";
 import { sizeText } from "../../lib/content";
 
@@ -16,24 +16,31 @@ export default function ChatPane() {
     if (t.kind !== "channel") return undefined;
     return session.guilds.find((g) => g.id === t.guildId)?.groups.flatMap((x) => x.channels).find((c) => c.id === t.channelId);
   };
+  const currentGuild = () => session.guilds.find((x) => x.id === ui.view);
+  const channelPlatformNow = () => {
+    if (ui.target.kind === "dm") return dmPlatform(ui.target.chatId);
+    if (ui.target.kind === "channel") return guildPlatform(ui.target.guildId);
+    return currentGuild()?.platform ?? (session.me ? "kook" : "oopz");
+  };
   const sendable = () => canSend();
   const blocked = () => {
     if (ui.target.kind === "dm") return dmOf(ui.target.chatId)?.target.system ? "系统会话不能回复" : "私信会话不可用";
-    switch (sendBlock()) {
-      case "loading": return "正在确认发送权限";
-      case "failed": return "无法确认发送权限";
-      case "denied": return "此频道为只读";
-      default: return "无法在此发送消息";
-    }
+    const reason = sendBlock();
+    return reason ? SEND_BLOCK_TEXT[reason] : SEND_BLOCK_TEXT.none;
   };
   const text = () => ui.drafts[currentKey()] ?? "";
   const reply = () => ui.replies[currentKey()];
   const clearReply = () => currentKey() && setUi("replies", currentKey(), undefined);
   const empty = () => {
     if (ui.view === DM_VIEW) return session.dmList.loaded && !session.dmList.loading && !session.dms.length ? "还没有私信" : "选择一个私信会话";
-    const g = session.guilds.find((x) => x.id === ui.view);
-    if (session.loadFailed) return <>服务器列表加载失败 <button class="retry" onClick={loadGuilds}>重试</button></>;
-    if (!g) return session.guilds.length ? "" : "尚未加入任何服务器";
+    const g = currentGuild();
+    if ((g?.platform === "oopz" || (!g && !session.me && session.oopz)) && session.oopzLoadFailed) {
+      return <>域列表加载失败 <button class="retry" onClick={() => void loadOopzGuilds()}>重试</button></>;
+    }
+    if ((!g || (g.platform ?? "kook") === "kook") && session.loadFailed) {
+      return <>服务器列表加载失败 <button class="retry" onClick={() => void loadGuilds()}>重试</button></>;
+    }
+    if (!g) return session.guilds.length ? "" : session.oopz && !session.me ? "尚未加入任何域" : "尚未加入任何服务器";
     if (g.failed) return <>频道加载失败 <button class="retry" onClick={() => selectGuild(g.id)}>重试</button></>;
     return g.loaded ? "没有可用的文字频道" : <MessageSkeleton />;
   };
@@ -151,6 +158,9 @@ export default function ChatPane() {
       <Show when={ui.target.kind === "channel" && sendBlock() === "failed"}>
         <div class="reply-bar"><span>无法确认发送权限</span><button class="retry" onClick={() => ui.target.kind === "channel" && loadAccess(ui.target.guildId)}>重试</button></div>
       </Show>
+      <Show when={ui.target.kind === "channel" && sendBlock() === "voice" && Boolean(text()) && !reply()}>
+        <div class="reply-bar" role="status"><span>{SEND_BLOCK_TEXT.voice}</span></div>
+      </Show>
       <div class="send-wrap">
         <div class="left">
           <button ref={emojiBtn} class={`icon-btn ${picking() ? "on" : ""}`} data-tip="表情" aria-label="表情" aria-haspopup="dialog" aria-expanded={picking()}
@@ -158,7 +168,7 @@ export default function ChatPane() {
         </div>
         <Show when={picking() && sendable()}>
           <EmojiPicker class="composer-picker" trigger={() => emojiBtn}
-            purpose={{ use: "send", guildId: ui.target.kind === "channel" ? ui.target.guildId : null }}
+            purpose={{ use: "send", guildId: ui.target.kind === "channel" ? ui.target.guildId : null, platform: channelPlatformNow() }}
             onPick={(x) => input?.insert(x)}
             onClose={(refocus) => { setPicking(false); if (refocus) emojiBtn?.focus(); }} />
         </Show>
@@ -172,8 +182,8 @@ export default function ChatPane() {
           onPaste={onPaste}
         />
         <div class="right">
-          <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
-          <button class="icon-btn" data-tip="上传文件" aria-label="上传文件" disabled={!sendable()} onClick={() => picker?.click()}><CirclePlus size={22} stroke-width={1.6} /></button>
+          <input ref={picker} type="file" multiple accept={channelPlatformNow() === "oopz" ? "image/png,image/jpeg,image/gif,image/webp" : undefined} hidden onChange={(e) => { addFiles([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
+          <button class="icon-btn" data-tip={channelPlatformNow() === "oopz" ? "上传图片" : "上传文件"} aria-label={channelPlatformNow() === "oopz" ? "上传图片" : "上传文件"} disabled={!sendable()} onClick={() => picker?.click()}><CirclePlus size={22} stroke-width={1.6} /></button>
         </div>
       </div>
     </div>
@@ -207,49 +217,41 @@ export default function ChatPane() {
 
   return (
     <main class={`chat ${dragging() ? "dropping" : ""}`} onDragOver={onDragOver} onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)} onDrop={onDrop}>
-      <Show
-        when={session.me}
-        fallback={
-          <div class="chat-empty chat-placeholder">
-            <p>OOPZ 频道暂未接入</p>
-            <button type="button" class="btn-primary" onClick={() => openPlatformLogin("kook")}>登录 KOOK</button>
-          </div>
-        }
-      >
-        <Show when={channel()} fallback={<Show when={currentChatCode()} keyed fallback={<div class="chat-empty">{empty()}</div>}>{dmView}</Show>}>
-          {(c) => (
-            <>
-              <header class="room-header">
-                <span class="hash"><KookHash /></span>
-                <span class="title">{c().name}</span>
-                <span class="topic" />
-                <div class="tools">
-                  <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" aria-pressed={ui.showMembers} onClick={() => setUi("showMembers", (v) => !v)}>
-                    <Users size={20} />
-                  </button>
-                </div>
-              </header>
-              <Show when={c().id} keyed>
-                {(id) => (
-                  <MessageList
-                    messages={session.messages[id] ?? []}
-                    history={session.history[id]}
-                    onOlder={() => loadOlder(id)}
-                    onRetry={() => loadHistory(id)}
-                    onNewer={() => loadNewer(id)}
-                    onLatest={() => jumpLatest(id)}
-                    focus={session.focus?.channelId === id ? session.focus : null}
-                    footerKey={outbox().length}
-                    footer={<>
-                      {outboxView()}
-                    </>}
-                  />
-                )}
-              </Show>
-              {composer(() => `给 #${c().name} 发消息`)}
-            </>
-          )}
-        </Show>
+      <Show when={channel()} fallback={<Show when={currentChatCode()} keyed fallback={<div class="chat-empty">{empty()}</div>}>{dmView}</Show>}>
+        {(c) => (
+          <>
+            <header class="room-header">
+              <span class="hash">
+                {c().home ? <HomeIcon restricted={Boolean(c().secret)} /> : c().type === "voice" ? <VoiceIcon restricted={Boolean(c().secret)} /> : <KookHash restricted={Boolean(c().secret)} />}
+              </span>
+              <span class="title">{c().name}</span>
+              <span class="topic" />
+              <div class="tools">
+                <button class={`icon-btn ${ui.showMembers ? "on" : ""}`} data-tip="成员列表" aria-label="成员列表" aria-pressed={ui.showMembers} onClick={() => setUi("showMembers", (v) => !v)}>
+                  <Users size={20} />
+                </button>
+              </div>
+            </header>
+            <Show when={c().id} keyed>
+              {(id) => (
+                <MessageList
+                  messages={session.messages[id] ?? []}
+                  history={session.history[id]}
+                  onOlder={() => loadOlder(id)}
+                  onRetry={() => loadHistory(id)}
+                  onNewer={() => loadNewer(id)}
+                  onLatest={() => jumpLatest(id)}
+                  focus={session.focus?.channelId === id ? session.focus : null}
+                  footerKey={outbox().length}
+                  footer={<>
+                    {outboxView()}
+                  </>}
+                />
+              )}
+            </Show>
+            {composer(() => (c().type === "voice" ? `给 ${c().name} 发消息` : `给 #${c().name} 发消息`))}
+          </>
+        )}
       </Show>
     </main>
   );

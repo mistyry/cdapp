@@ -1,69 +1,135 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, MsgType, type Raw } from "../../lib/api";
+import { api, MsgType, type Platform, type Raw } from "../../lib/api";
 import type { Message } from "../types";
 import { isText, parseCards, toAttachment, Kind } from "../../lib/content";
-import { voice, voiceActive, voiceNetworkBack } from "../voice";
+import { voice, voiceActive, voiceNetworkBack, voicePlatform } from "../voice";
 import { Effect, playEffect } from "../effects";
 import { ui, currentChannelId, currentChatCode } from "../ui";
-import { enterVoice, loadAccess } from "./access";
-import { expire } from "./auth";
+import { enterVoice, isUnjoinedKookVoice, loadAccess } from "./access";
+import { expire, expireOopz } from "./auth";
 import { parse, plainContent, remember, rememberRefs, stamp, toLive, toQuote, toUser, voiceUsers } from "./convert";
-import { loadDms, noteDmRead, onPrivate, refreshDm } from "./dm";
+import { dmPlatform, loadDms, noteDmRead, onPrivate, refreshDm } from "./dm";
 import { applyReaction, onUpdated, removeMessage } from "./edit";
 import { append, refreshLatest } from "./history";
 import { dropSubscription, ensureMembers, invalidateMembers, onUserList, patchMember } from "./members";
 import { activate, activated, refreshGuild, reloadChannels, visited } from "./nav";
-import { channelById, dmKey, guildOf, isDmKey, report, session, setSession, st } from "./state";
+import { channelById, channelPlatform, dmKey, dualLoggedIn, guildOf, guildOfAny, guildPlatform, isDmKey, platformMeId, report, scopedPlatform, session, setSession, st, type GatewayInfo, type GatewayPhase } from "./state";
 import { noteRead, noteUnread, syncUnread, windowActive } from "./unread";
 
 let unlisten: UnlistenFn[] = [];
+let listenerGen = 0;
+let listenersReady = false;
+let listenerInit: Promise<void> | null = null;
 
 export function stopListeners() {
+  listenerGen++;
+  listenerInit = null;
+  listenersReady = false;
   unlisten.forEach((f) => f());
   unlisten = [];
   activated.clear();
   visited.clear();
 }
 
-let syncGen = 0;
+const syncGen: Record<Platform, number> = { kook: 0, oopz: 0 };
+const syncPending: Record<Platform, boolean> = { kook: false, oopz: false };
 
-let syncPending = false;
+const GATEWAY_ORDER: Record<GatewayPhase, number> = {
+  reconnecting: 4,
+  syncing: 3,
+  online: 2,
+  connecting: 1,
+  offline: 0,
+};
 
-export async function resync(quiet = false) {
-  const my = ++syncGen;
-  const gen = st.account;
-  syncPending = true;
-  activated.clear();
-  setSession("gateway", "syncing");
-  const activations = Promise.all([...visited].map((id) => activate(id)));
-  const accesses = Promise.all([...visited].map((id) => loadAccess(id, true)));
-  for (const g of session.guilds) if (g.loaded) void reloadChannels(g.id);
-  dropSubscription();
-  if (ui.showMembers) void ensureMembers(true);
+export function syncAggregatedGateway(prefer?: Platform) {
+  const active: Platform[] = [];
+  for (const p of ["kook", "oopz"] as const) {
+    if (platformMeId(p) || session.gateways[p].status !== "offline") active.push(p);
+  }
+  if (!active.length) {
+    setSession({ gateway: "offline", gatewayInfo: null });
+    return;
+  }
+  let best: Platform = active[0];
+  for (const p of active) {
+    const diff = GATEWAY_ORDER[session.gateways[p].status] - GATEWAY_ORDER[session.gateways[best].status];
+    if (diff > 0 || (diff === 0 && p === prefer)) best = p;
+  }
+  const picked = session.gateways[best];
+  setSession({ gateway: picked.status, gatewayInfo: picked.status === "reconnecting" ? picked.info : null });
+}
+
+function setGatewayState(platform: Platform, status: GatewayPhase, info: GatewayInfo) {
+  setSession("gateways", platform, { status, info });
+  syncAggregatedGateway(platform);
+}
+
+export function resetPlatformGateway(platform: Platform) {
+  syncGen[platform]++;
+  syncPending[platform] = false;
+  if (platform === "kook") activated.clear();
+  for (const id of visited) if (guildPlatform(id) === platform) visited.delete(id);
+  setSession("gateways", platform, { status: "offline", info: null });
+  syncAggregatedGateway();
+}
+
+export async function resync(quiet = false, platform?: Platform) {
+  const targets: Platform[] = platform
+    ? [platform]
+    : dualLoggedIn()
+      ? ["kook", "oopz"]
+      : [session.oopz && !session.me ? "oopz" : "kook"];
+  const matches = (p: Platform) => targets.includes(p);
+  const my: Partial<Record<Platform, number>> = {};
+  const gens = { kook: st.account, oopz: st.oopzAccount };
+  for (const p of targets) {
+    my[p] = ++syncGen[p];
+    syncPending[p] = true;
+    if (p === "kook") activated.clear();
+    setGatewayState(p, "syncing", null);
+  }
+  const same = () =>
+    targets.every((p) => my[p] === syncGen[p] && (p === "oopz" ? gens.oopz === st.oopzAccount : gens.kook === st.account));
+  const activations = matches("kook")
+    ? Promise.all([...visited].filter((id) => guildPlatform(id) === "kook").map((id) => activate(id)))
+    : Promise.resolve([] as boolean[]);
+  const accesses = Promise.all([...visited].filter((id) => matches(guildPlatform(id))).map((id) => loadAccess(id, true)));
+  for (const g of session.guilds) if (g.loaded && matches(g.platform ?? "kook")) void reloadChannels(g.id);
+  if (matches("kook")) dropSubscription();
+  if (ui.showMembers && ui.target.kind === "channel" && matches(guildPlatform(ui.target.guildId))) void ensureMembers(true);
   const cur = currentChannelId();
-  const dmCodes = Object.keys(session.messages).filter(isDmKey).map((k) => k.slice(3));
-  const ids = Object.keys(session.messages).filter((k) => !isDmKey(k)).sort((a, b) => Number(b === cur) - Number(a === cur));
+  const dmCodes = Object.keys(session.messages).filter(isDmKey).map((k) => k.slice(3)).filter((code) => matches(dmPlatform(code)));
+  const ids = Object.keys(session.messages)
+    .filter((k) => !isDmKey(k) && matches(channelPlatform(k)) && !isUnjoinedKookVoice(k))
+    .sort((a, b) => Number(b === cur) - Number(a === cur));
   let failed = 0;
   for (const id of ids) {
-    if (my !== syncGen || gen !== st.account) return;
+    if (!same()) return;
     if (!(await refreshLatest(id))) failed++;
   }
-  if (session.dmList.loaded && !(await loadDms())) failed++;
+  if (session.dmList.loaded && !(await loadDms(false, targets.length === 1 ? targets[0] : undefined))) failed++;
   for (const code of dmCodes) {
-    if (my !== syncGen || gen !== st.account) return;
+    if (!same()) return;
     if (!(await refreshDm(code))) failed++;
   }
   failed += (await activations).filter((ok) => !ok).length;
   failed += (await accesses).filter((ok) => !ok).length;
-  if (my !== syncGen || gen !== st.account) return;
-  if (!(await syncUnread())) failed++;
-  if (my !== syncGen || gen !== st.account) return;
-  syncPending = false;
+  if (!same()) return;
+  if (!(await syncUnread(targets.length === 1 ? targets[0] : undefined))) failed++;
+  if (!same()) return;
+  for (const p of targets) syncPending[p] = false;
   if (failed) diag(`补偿完成，${failed} 项失败`, "warn");
-  setSession({ gateway: "online", recovery: quiet && !failed ? null : failed ? "partial" : "rebuilt" });
+  for (const p of targets) setGatewayState(p, "online", null);
+  setSession("recovery", quiet && !failed ? null : failed ? "partial" : "rebuilt");
 }
 
 export function reconnectNow() {
+  const targets = (["kook", "oopz"] as const).filter((p) => session.gateways[p].status === "reconnecting");
+  if (targets.length) {
+    for (const p of targets) api.gatewayReconnect(scopedPlatform(p)).catch(report);
+    return;
+  }
   if (session.gateway === "reconnecting") api.gatewayReconnect().catch(report);
 }
 
@@ -73,38 +139,90 @@ export function networkBack() {
 }
 
 export type GatewayStatus =
-  | { state: "ready"; kind: "new" | "resumed" | "rebuilt" }
-  | { state: "disconnected"; reason: string; retry_in_ms: number };
+  | { state: "ready"; platform?: Platform; kind: "new" | "resumed" | "rebuilt" }
+  | { state: "disconnected"; platform?: Platform; reason: string; retry_in_ms: number };
+
+export type SessionExpiredPayload = string | { platform?: Platform; message: string };
 
 export const diag = (message: string, level: "info" | "warn" | "debug" = "info") => void api.clientLog(level, message).catch(() => {});
 
 export function onGatewayStatus(st: GatewayStatus) {
+  if (st.platform && (session.me || session.oopz) && !platformMeId(st.platform)) return;
+  const platform: Platform = st.platform ?? (!session.me && session.oopz ? "oopz" : "kook");
   diag(st.state === "disconnected" ? `网关状态 disconnected，${st.retry_in_ms}ms 后重连` : `网关状态 ready ${st.kind}`);
   if (st.state === "disconnected") {
-    syncGen++;
-    setSession({ gateway: "reconnecting", gatewayInfo: { reason: st.reason, retryAt: Date.now() + st.retry_in_ms }, recovery: null });
+    syncGen[platform]++;
+    setGatewayState(platform, "reconnecting", { reason: st.reason, retryAt: Date.now() + st.retry_in_ms });
+    setSession("recovery", null);
     return;
   }
-  setSession({ gatewayInfo: null });
-  if (st.kind !== "new") voiceNetworkBack();
-  if (st.kind === "resumed" && !syncPending) {
-    setSession({ gateway: "online", recovery: "resumed" });
+  if (st.kind !== "new" && (!st.platform || st.platform === voicePlatform())) voiceNetworkBack();
+  if (st.kind === "resumed" && !syncPending[platform]) {
+    setGatewayState(platform, "online", null);
+    setSession("recovery", "resumed");
     return;
   }
-  void resync(st.kind === "new");
+  setGatewayState(platform, "syncing", null);
+  void resync(st.kind === "new", platform);
 }
 
-export async function startGateway(gen: number) {
-  stopListeners();
-  setSession("gateway", "connecting");
-  const fns = await Promise.all([
+function handleSessionExpired(payload: SessionExpiredPayload) {
+  const kookGen = st.account;
+  const oopzGen = st.oopzAccount;
+  const hasKook = Boolean(session.me);
+  const hasOopz = Boolean(session.oopz);
+  if (!hasKook && !hasOopz) return;
+  if (typeof payload === "object" && payload !== null) {
+    const msg = payload.message ?? "";
+    if (payload.platform === "oopz") {
+      if (hasOopz) expireOopz(msg, oopzGen);
+      return;
+    }
+    if (payload.platform === "kook") {
+      if (hasKook) expire(msg, kookGen);
+      return;
+    }
+    if (hasKook && !hasOopz) expire(msg, kookGen);
+    else if (!hasKook && hasOopz) expireOopz(msg, oopzGen);
+    return;
+  }
+  if (hasKook && !hasOopz) expire(payload, kookGen);
+  else if (!hasKook && hasOopz) expireOopz(payload, oopzGen);
+}
+
+async function ensureListeners() {
+  if (listenersReady && unlisten.length) return;
+  if (listenerInit) return listenerInit;
+  const my = ++listenerGen;
+  const task = Promise.all([
     listen<GatewayStatus>("gateway://status", ({ payload }) => onGatewayStatus(payload)),
-    listen<string>("session://expired", ({ payload }) => expire(payload, gen)),
+    listen<SessionExpiredPayload>("session://expired", ({ payload }) => handleSessionExpired(payload)),
     listen<Raw>("gateway://event", ({ payload }) => onEvent(payload)),
-  ]);
-  if (gen !== st.account) return fns.forEach((f) => f());
-  unlisten = fns;
-  await api.gatewayStart();
+  ]).then((fns) => {
+    if (my !== listenerGen) {
+      fns.forEach((f) => f());
+      return;
+    }
+    unlisten.forEach((f) => f());
+    unlisten = fns;
+    listenersReady = true;
+  }).finally(() => {
+    if (listenerInit === task) listenerInit = null;
+  });
+  listenerInit = task;
+  return task;
+}
+
+export async function startGateway(gen: number, platform: Platform = "kook") {
+  if (platform === "kook") {
+    activated.clear();
+    for (const id of visited) if (guildPlatform(id) === "kook") visited.delete(id);
+  }
+  setGatewayState(platform, "connecting", null);
+  await ensureListeners();
+  const stillMine = platform === "oopz" ? gen === st.oopzAccount : gen === st.account;
+  if (!stillMine || !listenersReady || !unlisten.length) return;
+  await api.gatewayStart(platform === "oopz" || dualLoggedIn() ? platform : undefined);
 }
 
 export const seenMsgs = new Set<string>();
@@ -117,30 +235,36 @@ export function firstSeen(id: string): boolean {
 }
 
 export function onEvent(d: Raw) {
-  if (d.type === "SYS_MSG") return onSystem(parse(d.content), String(d.toUserId ?? d.target_id ?? ""));
+  const hint: Platform | undefined = d.platform === "oopz" ? "oopz" : d.platform === "kook" ? "kook" : undefined;
+  if (d.type === "SYS_MSG") return onSystem(parse(d.content), String(d.toUserId ?? d.target_id ?? ""), hint);
   if (d.channelType === "PERSON" || d.type === "PRIVATE_MSG") return onPrivate(d);
   if (d.channelType === "GROUP" || d.type === "CHANNEL_MSG" || d.channel_type === "GROUP") {
     if (!firstSeen(String(d.msgId ?? ""))) return;
     const content = parse(d.content);
     const extra: Raw = parse(d.extra ?? content?.extra) ?? {};
     const channelId = String(d.toUserId ?? d.target_id);
+    const platform = hint ?? channelPlatform(channelId);
     const author = toUser(extra.author ?? { id: d.fromUserId });
     remember(author);
     const createAt = Number(d.msgTimestamp ?? Date.now());
+    const guildId = String(extra.guild_id ?? "") || guildOf(channelId)?.id || guildOfAny(channelId)?.id || "";
+    const rawTimestamp = extra.raw_timestamp ? String(extra.raw_timestamp) : undefined;
     const msg: Message = {
       id: String(d.msgId), author: author.id, createAt, ...stamp(createAt),
       type: Number(extra.type ?? content?.type ?? MsgType.TEXT),
       content: String(content?.content ?? (typeof d.content === "string" ? d.content : "")),
       quote: toQuote(extra.quote),
       name: author.name, avatar: author.avatar, system: Boolean(extra.author?.is_sys) || undefined,
+      ...(platform === "oopz" ? { platform } : {}),
+      ...(guildId && platform === "oopz" ? { guildId } : {}),
+      ...(rawTimestamp ? { rawTimestamp } : {}),
     };
     rememberRefs(extra.kmarkdown);
     if (typeof extra.last_msg_content === "string") setPreview(channelId, extra.last_msg_content);
     if (msg.type === Kind.FILE && parseCards(msg.content)?.length) msg.type = Kind.CARD;
     if (!isText(msg.type) && msg.type !== Kind.IMAGE) msg.attachment = toAttachment(extra.attachments);
     append(channelId, msg);
-    if (author.id === session.me?.id) return;
-    const guildId = String(extra.guild_id ?? "") || guildOf(channelId)?.id || "";
+    if (author.id === platformMeId(platform)) return;
     noteUnread(channelId, guildId, createAt, 0);
   }
 }
@@ -157,7 +281,7 @@ export function setPreview(channelId: string, text: string) {
 export function onVoicePresence(body: Raw, joined: boolean) {
   const uid = String(body.id ?? "");
   const cid = String(body.channel?.id ?? "");
-  const gid = String(body.channel?.guild_id ?? "") || guildOf(cid)?.id || "";
+  const gid = String(body.channel?.guild_id ?? "") || guildOfAny(cid)?.id || "";
   const gi = session.guilds.findIndex((g) => g.id === gid);
   if (!uid || !cid || gi < 0) return;
   const [user] = voiceUsers([body]);
@@ -193,7 +317,17 @@ export function liveOf(channelId: string, userId: string) {
   return channelById(channelId)?.channel.users?.find((x) => x.id === userId)?.live;
 }
 
-export function onSystem(c: Raw | null, target = "") {
+function canFollowVoiceMove(to: string, from: string, platformHint?: Platform): boolean {
+  if (!to || voice.channelId === to) return false;
+  const current = voicePlatform();
+  if (platformHint && current !== platformHint) return false;
+  const targetPlatform = guildOfAny(to) ? channelPlatform(to) : (platformHint ?? "kook");
+  if (targetPlatform !== current) return false;
+  if (from && voice.channelId !== from) return false;
+  return voiceActive() || ((platformHint === "oopz" || Boolean(from)) && voice.phase === "disconnected" && voice.reason === "replaced");
+}
+
+export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
   if (!c) return;
   const body = c.body ?? {};
   switch (c.type) {
@@ -207,7 +341,8 @@ export function onSystem(c: Raw | null, target = "") {
     }
     case "move_to_channel": {
       const to = String(body.id ?? "");
-      if (to && voiceActive() && voice.channelId !== to) void enterVoice(to);
+      const from = String(body.from ?? "");
+      if (canFollowVoiceMove(to, from, platformHint)) void enterVoice(to, null, platformHint);
       break;
     }
     case "joined_channel":
@@ -226,7 +361,7 @@ export function onSystem(c: Raw | null, target = "") {
     case "user_role_change": {
       const gid = String(body.guild_id ?? target);
       if (!gid) break;
-      if (String(body.user_id ?? "") === session.me?.id) void loadAccess(gid, true);
+      if (String(body.user_id ?? "") === platformMeId(guildPlatform(gid))) void loadAccess(gid, true);
       invalidateMembers(gid);
       break;
     }
@@ -259,8 +394,8 @@ export function onSystem(c: Raw | null, target = "") {
       const list = session.messages[cid];
       const latest = list?.[list.length - 1]?.id === id;
       removeMessage(cid, id);
-      const gid = String(body.guild_id ?? "") || guildOf(cid)?.id || "";
-      if (gid && (latest || !list)) refreshGuild(gid);
+      const gid = String(body.guild_id ?? "") || guildOf(cid)?.id || guildOfAny(cid)?.id || "";
+      if (gid && guildPlatform(gid) === "kook" && (latest || !list)) refreshGuild(gid);
       break;
     }
     case "add_reaction":
@@ -310,7 +445,8 @@ export function onSystem(c: Raw | null, target = "") {
       const code = String(body.code ?? "");
       const eid = String(body.emoji?.id ?? "");
       const user = String(body.user_id ?? "");
-      if (!code || !eid || !user) break;
+      const platform = platformHint ?? dmPlatform(code);
+      if (!code || !eid || (!user && platform !== "oopz")) break;
       applyReaction(dmKey(code), String(body.rong_id ?? body.msg_id ?? ""), { id: eid, name: String(body.emoji?.name ?? eid) }, user, c.type === "private_add_reaction");
       break;
     }
@@ -325,8 +461,10 @@ export function onSystem(c: Raw | null, target = "") {
 }
 
 export function resetGateway() {
-  syncGen++;
-  syncPending = false;
+  syncGen.kook++;
+  syncGen.oopz++;
+  syncPending.kook = false;
+  syncPending.oopz = false;
   seenMsgs.clear();
 }
 
@@ -341,7 +479,7 @@ export function onNotification(body: Raw) {
   }
   if (extra.gift_triggered) return;
   const author = String(extra.author_id ?? extra.chat_user_id ?? "");
-  if (author && author === session.me?.id) return;
+  if (author && (author === session.me?.id || author === session.oopz?.uid)) return;
   const channelId = String(extra.channel_id ?? "");
   const viewing = windowActive() && !ui.settings && (
     (channelId && channelId !== "0" && channelId === currentChannelId()) ||
@@ -352,6 +490,6 @@ export function onNotification(body: Raw) {
 }
 
 export function dropSelfFromVoice(channelId: string) {
-  const uid = session.me?.id;
+  const uid = platformMeId(channelPlatform(channelId));
   if (uid && channelId) onVoicePresence({ id: uid, channel: { id: channelId } }, false);
 }

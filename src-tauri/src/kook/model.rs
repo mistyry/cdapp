@@ -1,54 +1,10 @@
-use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelKind {
-    Category,
-    Text,
-    Voice,
-    Radio,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Channel {
-    pub id: String,
-    pub name: String,
-    pub kind: ChannelKind,
-    pub raw_type: i64,
-    pub parent_id: Option<String>,
-    pub level: i64,
-    pub limit: u64,
-    pub overwrites: Vec<Overwrite>,
-    pub user_overwrites: Vec<UserOverwrite>,
-    pub has_password: bool,
-    pub permission_sync: bool,
-    pub users: Vec<VoiceUser>,
-    pub preview: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceUser {
-    pub id: String,
-    pub username: String,
-    pub nickname: String,
-    pub identify_num: String,
-    pub avatar: String,
-    pub live: Option<LiveInfo>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveInfo {
-    pub resolution: u32,
-    pub frame_rate: u32,
-    pub start_time: i64,
-    pub audience_count: u32,
-    pub audience_limit: u32,
-}
+pub use crate::platform::types::{
+    Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser, GuildAccess,
+    History, LiveInfo, Member, MemberPage, MessageLocation, Overwrite, Page, Role, UserOverwrite,
+    VoiceUser,
+};
 
 impl LiveInfo {
     #[must_use]
@@ -92,24 +48,10 @@ impl VoiceUser {
             identify_num: s("identify_num"),
             avatar: s("avatar"),
             live: LiveInfo::from_raw(v.get("live_info")),
+            pid: String::new(),
+            common_id: String::new(),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Overwrite {
-    pub role_id: i64,
-    pub allow: u64,
-    pub deny: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserOverwrite {
-    pub user_id: String,
-    pub allow: u64,
-    pub deny: u64,
 }
 
 fn bits_of(v: Option<&Value>) -> u64 {
@@ -144,27 +86,6 @@ fn overwrites_of(v: &Value) -> (Vec<Overwrite>, Vec<UserOverwrite>) {
         })
         .collect();
     (roles, users)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Role {
-    pub id: i64,
-    pub name: String,
-    pub color: u32,
-    pub position: i64,
-    pub hoist: bool,
-    pub permissions: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GuildAccess {
-    pub guild_id: String,
-    pub owner_id: String,
-    pub master: bool,
-    pub my_roles: Vec<i64>,
-    pub roles: Vec<Role>,
 }
 
 impl GuildAccess {
@@ -207,22 +128,10 @@ impl GuildAccess {
                 .map(|a| a.iter().filter_map(|x| int_of(Some(x))).collect())
                 .unwrap_or_default(),
             roles,
+            private_channels: Vec::new(),
+            default_channel_id: String::new(),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Member {
-    pub id: String,
-    pub username: String,
-    pub nickname: String,
-    pub identify_num: String,
-    pub avatar: String,
-    pub online: bool,
-    pub bot: bool,
-    pub roles: Vec<i64>,
-    pub color: u32,
 }
 
 impl Member {
@@ -250,19 +159,10 @@ impl Member {
             color: int_of(v.get("color"))
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
+            pid: String::new(),
+            common_id: String::new(),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemberPage {
-    pub items: Vec<Member>,
-    pub page: u32,
-    pub page_total: u32,
-    pub total: u64,
-    pub online: u64,
-    pub offline: u64,
 }
 
 impl MemberPage {
@@ -358,14 +258,13 @@ impl Channel {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(VoiceUser::from_raw).collect())
                 .unwrap_or_default(),
+            secret: false,
+            home: false,
+            temp: false,
+            raw_kind: String::new(),
             id,
         })
     }
-}
-
-pub struct Page {
-    pub items: Vec<Value>,
-    pub page_total: u32,
 }
 
 impl Page {
@@ -431,12 +330,6 @@ pub fn merge_channels(pages: impl IntoIterator<Item = Vec<Value>>) -> (Vec<Chann
     (out, skipped)
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct History {
-    pub items: Vec<Value>,
-    pub end: bool,
-}
-
 impl History {
     /// # Errors
     ///
@@ -460,30 +353,6 @@ impl History {
         items.sort_by_key(|m| int_of(m.get("create_at")).unwrap_or(0));
         Ok(Self { items, end: !full })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DmUser {
-    pub id: String,
-    pub username: String,
-    pub nickname: String,
-    pub identify_num: String,
-    pub avatar: String,
-    pub online: bool,
-    pub bot: bool,
-    pub system: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DmChat {
-    pub code: String,
-    pub target: DmUser,
-    pub preview: String,
-    pub latest_at: i64,
-    pub read_at: i64,
-    pub unread: u64,
 }
 
 impl DmChat {
@@ -526,15 +395,6 @@ impl DmChat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DmPage {
-    pub items: Vec<DmChat>,
-    pub page: u32,
-    pub page_total: u32,
-    pub total: u64,
-}
-
 impl DmPage {
     /// # Errors
     ///
@@ -575,12 +435,6 @@ impl History {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Asset {
-    pub url: String,
-}
-
 impl Asset {
     /// # Errors
     ///
@@ -591,18 +445,8 @@ impl Asset {
             .and_then(Value::as_str)
             .filter(|u| u.starts_with("https://"))
             .ok_or("上传结果缺少资源地址")?;
-        Ok(Self {
-            url: url.to_owned(),
-        })
+        Ok(Self::with_url(url.to_owned()))
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DmSent {
-    pub id: String,
-    pub code: String,
-    pub create_at: i64,
 }
 
 impl DmSent {
@@ -615,16 +459,9 @@ impl DmSent {
             id,
             code: id_of(data.get("code")).unwrap_or_default(),
             create_at: int_of(data.get("msg_timestamp")).unwrap_or(0),
+            raw_timestamp: String::new(),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageLocation {
-    pub id: String,
-    pub channel_id: String,
-    pub create_at: i64,
 }
 
 impl MessageLocation {
@@ -640,16 +477,6 @@ impl MessageLocation {
             create_at: int_of(data.get("create_at")).unwrap_or(0),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelUnread {
-    pub guild_id: String,
-    pub channel_id: String,
-    pub unread: bool,
-    pub mentions: u32,
-    pub read_at: i64,
 }
 
 /// # Errors

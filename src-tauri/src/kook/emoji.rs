@@ -1,33 +1,8 @@
-use serde::Serialize;
 use serde_json::Value;
 
+pub use crate::platform::types::{EmojiItem, EmojiSet, GuildEmojis};
+
 use super::model::id_str;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EmojiItem {
-    pub id: String,
-    pub name: String,
-    pub animated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GuildEmojis {
-    pub guild_id: String,
-    pub name: String,
-    pub icon: String,
-    pub items: Vec<EmojiItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct EmojiSet {
-    pub guilds: Vec<GuildEmojis>,
-    pub personal: Vec<EmojiItem>,
-    pub personal_failed: bool,
-    pub joined: Option<Vec<String>>,
-}
 
 /// # Errors
 ///

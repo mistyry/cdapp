@@ -222,45 +222,57 @@ impl Mixer {
         }
     }
 
+    fn new_track(&self, peer: &str, source: TrackSource) -> Track {
+        Track {
+            peer: peer.to_owned(),
+            source,
+            pcm: VecDeque::new(),
+            spoke: None,
+            denoise: self.denoised.get(peer).map(Denoise::stage),
+            buf: Vec::with_capacity(MAX_FRAME * 2),
+        }
+    }
+
     pub fn add_track(&mut self, ssrc: u32, peer: &str) {
         let Some(decoder) = (self.make)() else {
             return;
         };
-        if let Some(old) = self.tracks.insert(
-            ssrc,
-            Track {
-                peer: peer.to_owned(),
-                source: TrackSource::Rtp {
-                    jitter: Jitter::new(),
-                    decoder,
-                    frame: 960,
-                },
-                pcm: VecDeque::new(),
-                spoke: None,
-                denoise: self.denoised.get(peer).map(Denoise::stage),
-                buf: Vec::with_capacity(MAX_FRAME * 2),
+        let track = self.new_track(
+            peer,
+            TrackSource::Rtp {
+                jitter: Jitter::new(),
+                decoder,
+                frame: 960,
             },
-        ) {
+        );
+        if let Some(old) = self.tracks.insert(ssrc, track) {
             old.retire(&mut self.retired);
         }
     }
 
     pub fn add_pcm_track(&mut self, id: u32, peer: &str) {
-        if let Some(old) = self.tracks.insert(
-            id,
-            Track {
-                peer: peer.to_owned(),
-                source: TrackSource::Pcm {
-                    queue: VecDeque::new(),
-                },
-                pcm: VecDeque::new(),
-                spoke: None,
-                denoise: self.denoised.get(peer).map(Denoise::stage),
-                buf: Vec::with_capacity(MAX_FRAME * 2),
+        let track = self.new_track(
+            peer,
+            TrackSource::Pcm {
+                queue: VecDeque::new(),
             },
-        ) {
+        );
+        if let Some(old) = self.tracks.insert(id, track) {
             old.retire(&mut self.retired);
         }
+    }
+
+    pub fn ensure_pcm_track(&mut self, id: u32, peer: &str) {
+        if let Some(track) = self.tracks.get_mut(&id)
+            && matches!(track.source, TrackSource::Pcm { .. })
+        {
+            if track.peer != peer {
+                peer.clone_into(&mut track.peer);
+                track.denoise = self.denoised.get(peer).map(Denoise::stage);
+            }
+            return;
+        }
+        self.add_pcm_track(id, peer);
     }
 
     pub fn set_denoise_base(&mut self, base: Denoise) {
@@ -761,5 +773,35 @@ mod tests {
         assert_eq!(m.track_count(), 1);
         m.reset();
         assert_eq!(m.track_count(), 0);
+    }
+
+    #[test]
+    fn ensure_pcm_track_is_idempotent_and_preserves_buffered_samples() {
+        let mut m = mixer();
+        m.set_peer_denoise("u-real", true);
+        m.ensure_pcm_track(77, "u-real");
+        m.push_pcm_i16(77, &[16384; 240]);
+        m.ensure_pcm_track(77, "u-real");
+        m.push_pcm_i16(77, &[16384; 240]);
+        assert_eq!(m.track_count(), 1);
+        assert_eq!(m.stats().1, 10);
+
+        m.ensure_pcm_track(88, "88");
+        m.push_pcm_i16(88, &[8192; 480]);
+        m.ensure_pcm_track(88, "u-real");
+        assert!(m.tracks[&88].denoise.is_some());
+        assert_eq!(m.tracks[&88].peer, "u-real");
+        assert_eq!(m.stats().1, 10);
+
+        let out = render(&mut m, 480);
+        assert!(out.iter().all(|&s| s.abs() > 0.0));
+        assert_eq!(m.speaking(), vec!["u-real"]);
+
+        m.add_track(99, "rtp-peer");
+        m.push(99, 0, 0, Bytes::from_static(&[10]));
+        m.ensure_pcm_track(99, "pcm-peer");
+        m.push_pcm_i16(99, &[16384; 480]);
+        let out = render(&mut m, 480);
+        assert!((out[0] - 0.5).abs() < 1e-5);
     }
 }

@@ -18,7 +18,10 @@ export const Perm = {
 export const ALL = -1;
 
 export type Role = { id: number; name: string; color: number; position: number; hoist: boolean; permissions: number };
-export type GuildAccess = { guildId: string; ownerId: string; master: boolean; myRoles: number[]; roles: Role[] };
+export type GuildAccess = {
+  guildId: string; ownerId: string; master: boolean; myRoles: number[]; roles: Role[];
+  privateChannels?: string[]; defaultChannelId?: string;
+};
 export type Overwrite = { roleId: number; allow: number; deny: number };
 export type UserOverwrite = { userId: string; allow: number; deny: number };
 

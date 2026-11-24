@@ -63,6 +63,8 @@ mod tests {
             master,
             my_roles: mine.iter().map(|(id, _)| *id).collect(),
             roles,
+            private_channels: Vec::new(),
+            default_channel_id: String::new(),
         }
     }
 

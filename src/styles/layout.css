@@ -72,8 +72,9 @@
 
 .sidebar { width: 290px; flex: none; display: flex; flex-direction: column; min-height: 0; }
 .sidebar-top { padding: 12px 24px 16px; margin-top: 11px; }
-.sidebar-title { position: relative; display: flex; align-items: center; height: 24px; padding-right: 32px; font-weight: 700; line-height: 24px; }
+.sidebar-title { position: relative; display: flex; align-items: center; gap: 6px; height: 24px; padding-right: 32px; font-weight: 700; line-height: 24px; }
 .sidebar-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-title .platform-tag { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--c-fill); color: var(--c-text-2); font-size: 11px; font-weight: 600; line-height: 16px; }
 .sidebar-title .icon-btn { position: absolute; right: -2px; color: var(--c-strong); }
 .sidebar-line { height: 1px; margin: 0 16px 0 8px; background: var(--c-line); }
 .channel-list { flex: 1; overflow-y: auto; padding: 0 16px 0 8px; }
@@ -95,6 +96,9 @@
 .channel .ctrl { display: none; gap: 4px; color: var(--c-text-3); }
 .channel:hover .ctrl, .channel.active .ctrl { display: flex; }
 .channel .ctrl svg:hover { color: var(--c-text); }
+.channel-chat-btn { width: 22px; height: 22px; margin-right: 4px; border: 0; border-radius: 4px; background: none; color: var(--c-text-3); display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none; opacity: 0; }
+.channel:hover .channel-chat-btn, .channel.active .channel-chat-btn, .channel-chat-btn:focus-visible { opacity: 1; }
+.channel-chat-btn:hover { background: var(--c-fill); color: var(--c-text); }
 .channel .len { font-size: 12px; color: var(--c-text-3); line-height: 24px; }
 .channel .preview { margin: 2px 0 6px 22px; font-size: 12px; line-height: 18px; color: var(--c-text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

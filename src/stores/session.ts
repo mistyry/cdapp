@@ -1,12 +1,12 @@
-export { session, setSession, report, accountGen, dmKey, guildOfAny } from "./session/state";
+export { guildPlatform, channelPlatform, platformMeId, platformMeUser, dualLoggedIn, scopedPlatform, isChatChannel, session, setSession, report, accountGen, dmKey, guildOfAny } from "./session/state";
 export { names, plainContent, toGroups } from "./session/convert";
-export { boot, enter, enterWorkspace, expire, loginKookComplete, logout, logoutAll, logoutKook, logoutOopz, openPlatformLogin, setOopzSession, skipRestore } from "./session/auth";
-export { loadFolders, loadGuilds, openDm, selectGuild, selectChannel, retryAccess } from "./session/nav";
+export { boot, enter, enterWorkspace, expire, expireOopz, loginKookComplete, logout, logoutAll, logoutKook, logoutOopz, openPlatformLogin, setOopzSession, skipRestore } from "./session/auth";
+export { loadFolders, loadGuilds, loadOopzGuilds, openDm, selectGuild, selectChannel, retryAccess, syncActivePlatform } from "./session/nav";
 export { loadHistory, loadOlder, loadNewer, jumpLatest, type JumpResult, jumpTo } from "./session/history";
-export { canSend, msgKey, loadAccess, refreshAccess, permsOf, checkChannelPerms, visible, sendBlock, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";
+export { canSend, msgKey, loadAccess, refreshAccess, permsOf, checkChannelPerms, readable, visible, sendBlock, SEND_BLOCK_TEXT, type SendBlockReason, isUnjoinedKookVoice, canOpenChat, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";
 export { closeMembers, ensureMembers, refreshMembers, loadMoreMembers } from "./session/members";
 export { cardFileSrcs, onUploadProgress, checkFile, stageFiles, unstage, submit, cancelUpload, send, retry, verify, discard } from "./session/outbox";
 export { canEdit, canDelete, canReact, editMessage, deleteMessage, isReacting, reactFailed, toggleReaction } from "./session/edit";
 export { diag, resync, reconnectNow, networkBack, onGatewayStatus, onEvent, dropSelfFromVoice, liveOf } from "./session/gateway";
-export { syncUnread, guildUnread, readCurrent } from "./session/unread";
-export { loadDms, dmOf, selectDm, openDmWith, loadDmHistory, loadDmOlder, dmUnreadTotal } from "./session/dm";
+export { syncUnread, loadUnread, guildUnread, readCurrent } from "./session/unread";
+export { loadDms, dmOf, dmPlatform, selectDm, openDmWith, loadDmHistory, loadDmOlder, dmUnreadTotal } from "./session/dm";

@@ -11,6 +11,8 @@ export function toUser(r: Raw | undefined): User {
     tag: r?.identify_num ? String(r.identify_num) : undefined,
     avatar: r?.avatar || undefined,
     online: r?.online ?? true,
+    ...(r?.pid ? { pid: String(r.pid) } : {}),
+    ...(r?.commonId ? { commonId: String(r.commonId) } : {}),
   };
 }
 
@@ -82,6 +84,11 @@ export function toMessage(r: Raw): Message {
   rememberRefs(r.kmarkdown);
   const createAt = Number(r.create_at ?? r.msg_timestamp ?? Date.now());
   const type = Number(r.type ?? Kind.TEXT);
+  const rawContent = String(r.content ?? "");
+  const content = type === Kind.IMAGE && !rawContent && r.attachments?.url ? String(r.attachments.url) : rawContent;
+  const platform = r.platform === "oopz" ? "oopz" : r.platform === "kook" ? "kook" : undefined;
+  const guildId = r.guild_id ? String(r.guild_id) : r.guildId ? String(r.guildId) : undefined;
+  const rawTimestamp = r.raw_timestamp ? String(r.raw_timestamp) : r.rawTimestamp ? String(r.rawTimestamp) : undefined;
   return {
     id: String(r.rong_id ?? r.msg_id ?? r.id),
     rongId: r.rong_id,
@@ -92,11 +99,15 @@ export function toMessage(r: Raw): Message {
     createAt,
     ...stamp(createAt),
     type,
-    content: String(r.content ?? ""),
+    content,
     quote: toQuote(r.quote),
     attachment: isText(type) || type === Kind.IMAGE ? undefined : toAttachment(r.attachments),
     updatedAt: Number(r.updated_at) > 0 ? Number(r.updated_at) : undefined,
     reactions: toReactions(r.reactions),
+    ...(platform ? { platform } : {}),
+    ...(guildId ? { guildId } : {}),
+    ...(rawTimestamp ? { rawTimestamp } : {}),
+    ...(Array.isArray(r.oopzAttachments) ? { oopzAttachments: r.oopzAttachments } : {}),
   };
 }
 
@@ -113,11 +124,18 @@ export function toReactions(list: unknown): Reaction[] | undefined {
 }
 
 export function toChannel(c: ChannelDto): Channel {
+  const unknownName = c.rawKind ? "未知频道" : `未知频道（类型 ${c.rawType}）`;
+  const fallback = c.kind === "article" ? "未命名帖子频道" : c.kind === "unknown" || c.kind === "radio" ? unknownName : "未命名频道";
   return {
     id: c.id,
-    name: c.name || (c.kind === "unknown" || c.kind === "radio" ? `未知频道（类型 ${c.rawType}）` : "未命名频道"),
+    name: c.name || fallback,
     type: c.kind === "text" || c.kind === "voice" ? c.kind : "unknown",
     radio: c.kind === "radio" || undefined,
+    article: c.kind === "article" || undefined,
+    home: c.home || undefined,
+    temp: c.temp || undefined,
+    secret: c.secret || undefined,
+    rawKind: c.rawKind || undefined,
     limit: c.limit || undefined,
     overwrites: c.overwrites ?? [],
     userOverwrites: c.userOverwrites ?? [],
@@ -133,7 +151,15 @@ export function voiceUsers(list: Raw[]): VoiceUser[] {
   for (const u of list) {
     const id = String(u?.id ?? "");
     if (!id || out.some((x) => x.id === id)) continue;
-    const user: VoiceUser = toUser({ id, nickname: u.nickname, username: u.username, identify_num: u.identifyNum ?? u.identify_num, avatar: u.avatar });
+    const user: VoiceUser = toUser({
+      id,
+      nickname: u.nickname,
+      username: u.username,
+      identify_num: u.identifyNum ?? u.identify_num,
+      avatar: u.avatar,
+      pid: u.pid,
+      commonId: u.commonId,
+    });
     const live = u.live ?? toLive(u.live_info);
     if (live) user.live = live;
     out.push(user);

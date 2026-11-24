@@ -1,10 +1,10 @@
 import { For, type JSX, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { anyMod, banFromGuild, kickFromGuild, kickFromVoice, modPerms, moveTargets, moveToVoice, setServerMute } from "../../stores/moderation";
 import { Portal } from "solid-js/web";
-import { AudioLines, AudioWaveform, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Keyboard, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
-import type { Channel, Guild } from "../../stores/types";
-import { accessState, dropSelfFromVoice, enterVoice, liveOf, loadDms, permsOf, retryAccess, selectChannel, selectDm, session, visible, voiceBlock } from "../../stores/session";
-import { canGoLive, canRejoin, denoise, setDenoise, dismissVoice, inputMode, isSpeaking, disconnectVoice, latencyLevel, mic, micFailed, output, peerDenoised, pttHeld, setPeerDenoise, setPeerVolume, SHARE_VOLUME_MAX, shareVolumeOf, toggleDeafen, togglePeerMute, toggleMic, voice, voiceActive, voiceStatusText, volumeOf, type VoicePeer } from "../../stores/voice";
+import { AudioLines, AudioWaveform, Check, ChevronRight, Volume2, CircleHelp, Headphones, HeadphoneOff, Keyboard, MessageSquare, Mic, MicOff, Monitor, PhoneOff, ScreenShare, Settings, UserPlus, X } from "lucide-solid";
+import type { Channel, Guild, Platform } from "../../stores/types";
+import { accessState, dropSelfFromVoice, enterVoice, liveOf, loadDms, permsOf, readable, retryAccess, selectChannel, selectDm, session, visible, voiceBlock } from "../../stores/session";
+import { canGoLive, canRejoin, denoise, setDenoise, dismissVoice, inputMode, isSpeaking, disconnectVoice, latencyLevel, mic, micFailed, micText, output, peerDenoised, pttHeld, setPeerDenoise, setPeerVolume, SHARE_VOLUME_MAX, shareVolumeOf, toggleDeafen, togglePeerMute, toggleMic, voice, voiceActive, voicePlatform, voiceStatusText, volumeOf, type VoicePeer } from "../../stores/voice";
 import { wheelAdjust } from "../../lib/wheelStep";
 import { retryShareSdk, shareSdkReady, shareSdkState } from "../../stores/sounds";
 import { share, sharing, stopShare } from "../../stores/share";
@@ -17,7 +17,7 @@ import Avatar from "../common/Avatar";
 import { ChannelSkeleton, DmSkeleton } from "../common/Skeleton";
 import { DenoiseMenu, DeviceMenu, ModeMenu, VolumePop, setVolumeOf, volumeOf as volumeOf_, type AudioKind } from "./AudioPanel";
 import { openSharePicker } from "./ScreenSharePicker";
-import { Caret, DenoiseOff, HeadphoneOffIcon, MicOffIcon, SpeakerOffMark, KookHash, LockIcon, VoiceIcon } from "../common/icons";
+import { ArticleIcon, Caret, DenoiseOff, HeadphoneOffIcon, HomeIcon, MicOffIcon, SpeakerOffMark, KookHash, LockIcon, VoiceIcon } from "../common/icons";
 import { channelIcon } from "../../lib/channelIcon";
 
 function MemberMenu(p: { peer: VoicePeer; self: boolean; name: string; x: number; y: number; onClose: () => void }) {
@@ -164,7 +164,7 @@ function ModSection(p: { peer: VoicePeer; onDone: () => void; toggleItem: Toggle
               }}>
               <For each={moveTargets(ch())} fallback={<div class="audio-note">没有其他语音频道</div>}>
                 {(c) => (
-                  <button class="audio-item" role="menuitem" disabled={busy()} onClick={() => void act(() => moveToVoice(c.id, p.peer.id))}>
+                  <button class="audio-item" role="menuitem" disabled={busy()} onClick={() => void act(() => moveToVoice(c.id, p.peer.id, ch()))}>
                     <span class="audio-name">{c.name}</span>
                   </button>
                 )}
@@ -201,7 +201,8 @@ function RoomMember(p: { peer: VoicePeer }) {
   const user = () => ({ id: p.peer.id, name: p.peer.name || "未知用户", avatar: p.peer.avatar || undefined, online: true });
   const [menu, setMenu] = createSignal<{ x: number; y: number } | null>(null);
   const self = () => p.peer.id === voice.me?.id;
-  const micOff = () => (self() ? mic.muted : p.peer.micOff);
+  const micOff = () => (self() ? mic.muted || micFailed() : p.peer.micOff);
+  const micOffTip = () => (self() && micFailed() ? micText() : "已关闭麦克风");
   const headsetOff = () => (self() ? output.deafened : p.peer.headsetOff);
   const open = (e: MouseEvent) => {
     e.preventDefault();
@@ -216,7 +217,7 @@ function RoomMember(p: { peer: VoicePeer }) {
         <Show when={self() ? share.phase === "live" : liveOf(voice.channelId, p.peer.id)}>
           <LiveMark watch={!self() || selfWatchable() ? () => void watchFromList(p.peer.id) : undefined} />
         </Show>
-        <Show when={p.peer.serverMute} fallback={<Show when={micOff()}><span data-tip="已关闭麦克风" aria-label="已关闭麦克风" role="img"><MicOff size={14} /></span></Show>}>
+        <Show when={p.peer.serverMute} fallback={<Show when={micOff()}><span data-tip={micOffTip()} aria-label={micOffTip()} role="img"><MicOff size={14} /></span></Show>}>
           <span class="server-off" data-tip="已被服务器闭麦" aria-label="已被服务器闭麦" role="img"><MicOff size={14} /></span>
         </Show>
         <Show when={p.peer.serverDeafen} fallback={<Show when={headsetOff()}><span data-tip="已关闭耳机" aria-label="已关闭耳机" role="img"><HeadphoneOff size={14} /></span></Show>}>
@@ -233,48 +234,64 @@ function RoomMember(p: { peer: VoicePeer }) {
 
 const roomPeers = () => (voice.me ? [voice.me, ...voice.peers] : voice.peers);
 
-function ChannelItem(p: { c: Channel }) {
+function ChannelItem(p: { c: Channel; platform: Platform }) {
   const active = () => currentChannelId() === p.c.id;
   const inRoom = () => p.c.type === "voice" && voice.channelId === p.c.id && voiceActive() && voice.phase !== "connecting" && voice.me !== null;
   const connectingHere = () => voice.channelId === p.c.id && voice.phase === "connecting";
   const preview = () => p.c.type === "text" && p.c.preview;
-  const unread = () => session.unread[p.c.id];
+  const unread = () => {
+    const u = session.unread[p.c.id];
+    return u && (u.unread || u.mentions > 0) ? u : undefined;
+  };
+  const noView = () => (p.c.type === "text" || p.c.article) && !readable(p.c.id);
   const noConnect = () => p.c.type === "voice" && voiceBlock(p.c.id) === "denied";
   const icon = () => channelIcon(p.c, permsOf(p.c.id));
+  const canSelectText = () => p.c.type === "text" && !noView();
+  const canOpenVoiceChat = () => p.c.type === "voice" && readable(p.c.id) && (p.platform === "oopz" || inRoom());
   const canJoin = () => p.c.type === "voice" && !noConnect() && !inRoom();
+  const selfId = () => (p.platform === "oopz" ? session.oopz?.uid : session.me?.id);
   let armed = false;
   return (
     <>
       <div
         aria-label={[p.c.name, ...icon().parts].join(" ")}
-        aria-disabled={noConnect() || undefined}
-        class={`channel ${p.c.type === "unknown" || noConnect() ? "unsupported" : ""} ${active() ? "active" : ""} ${preview() ? "has-preview" : ""}`}
-        role={p.c.type === "text" || p.c.type === "voice" ? "button" : undefined}
-        tabIndex={p.c.type === "text" || canJoin() ? 0 : undefined}
+        aria-disabled={noView() || noConnect() || undefined}
+        class={`channel ${p.c.type === "unknown" || noView() || noConnect() ? "unsupported" : ""} ${active() ? "active" : ""} ${preview() ? "has-preview" : ""}`}
+        role={canSelectText() || p.c.type === "voice" ? "button" : undefined}
+        tabIndex={canSelectText() || canJoin() ? 0 : undefined}
         data-focus-tip={canJoin() ? "再次点击进入频道" : undefined}
-        onPointerDown={(e) => (armed = canJoin() && document.activeElement === e.currentTarget)}
+        onPointerDown={(e) => (armed = !(e.target as Element).closest(".channel-chat-btn") && canJoin() && document.activeElement === e.currentTarget)}
         onKeyDown={(e) => {
+          if ((e.target as Element).closest(".channel-chat-btn")) return;
           if (e.key !== "Enter" && e.key !== " ") return;
           e.preventDefault();
-          if (p.c.type === "text") void selectChannel(p.c.id);
+          if (canSelectText()) void selectChannel(p.c.id);
           else if (canJoin()) void enterVoice(p.c.id);
         }}
-        onClick={() => {
-          if (p.c.type === "text") selectChannel(p.c.id);
+        onClick={(e) => {
+          if ((e.target as Element).closest(".channel-chat-btn")) return;
+          if (canSelectText()) void selectChannel(p.c.id);
           else if (armed && canJoin()) void enterVoice(p.c.id);
           armed = false;
         }}
       >
         <div class="channel-row">
           <span class="type" role="img" aria-label={icon().label} data-tip={icon().label}>
-            {icon().base === "text" ? <KookHash restricted={icon().restricted} />
+            {icon().home ? <HomeIcon restricted={icon().restricted} />
+              : icon().base === "text" ? <KookHash restricted={icon().restricted} />
+              : icon().base === "article" ? <ArticleIcon restricted={icon().restricted} />
               : icon().lock ? <LockIcon restricted={icon().restricted} />
               : icon().base === "voice" ? <VoiceIcon restricted={icon().restricted} />
               : <CircleHelp size={16} stroke-width={1.8} aria-hidden="true" />}
           </span>
           <span class="label">{p.c.name}</span>
-          <Show when={p.c.type === "text"}>
+          <Show when={canSelectText() && p.platform === "kook"}>
             <span class="ctrl"><UserPlus size={16} stroke-width={1.6} /><Settings size={16} stroke-width={1.6} /></span>
+          </Show>
+          <Show when={canOpenVoiceChat()}>
+            <button type="button" class="channel-chat-btn" data-tip="频道文字" aria-label="频道文字" onClick={(e) => { e.stopPropagation(); void selectChannel(p.c.id); }}>
+              <MessageSquare size={14} stroke-width={1.8} />
+            </button>
           </Show>
           <Show when={p.c.type === "voice"}>
             <span class="len">{p.c.limit ? `${String(p.c.users?.length ?? 0).padStart(2, "0")}/${p.c.limit}` : p.c.users?.length ?? 0}</span>
@@ -290,9 +307,9 @@ function ChannelItem(p: { c: Channel }) {
         <Show when={preview()}><div class="preview">{p.c.preview}</div></Show>
       </div>
       <Show when={inRoom()} fallback={
-        <For each={connectingHere() ? p.c.users?.filter((u) => u.id !== session.me?.id) : p.c.users}>
+        <For each={connectingHere() ? p.c.users?.filter((u) => u.id !== selfId()) : p.c.users}>
           {(u) => {
-            const elsewhere = () => u.id === session.me?.id && !(voice.channelId === p.c.id && voiceActive());
+            const elsewhere = () => u.id === selfId() && !(voice.channelId === p.c.id && voiceActive());
             return (
               <div class="voice-member" classList={{ elsewhere: elsewhere() }} data-tip={elsewhere() ? "已在其他设备连接" : undefined}
                 aria-label={elsewhere() ? `${u.name} 已在其他设备连接` : undefined}>
@@ -326,7 +343,7 @@ function DmList() {
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void selectDm(c.code); } }}>
               <Avatar user={user()} size={32} status />
               <div class="dm-info">
-                <div class="dm-name">{user().name}<Show when={c.target.system}><span class="bot-tag">系统</span></Show><Show when={c.target.bot}><span class="bot-tag">机器人</span></Show></div>
+                <div class="dm-name">{user().name}<Show when={c.platform === "oopz"}><span class="bot-tag">OOPZ</span></Show><Show when={c.target.system}><span class="bot-tag">系统</span></Show><Show when={c.target.bot}><span class="bot-tag">机器人</span></Show></div>
                 <div class="dm-preview">{c.preview}</div>
               </div>
               <Show when={c.unread && !active()}><span class="badge">{c.unread > 99 ? "99+" : c.unread}</span></Show>
@@ -427,7 +444,7 @@ function VoiceBox() {
             <Show when={shareSdkState.phase === "loading"}><div class="audio-note" role="status">正在准备共享组件</div></Show>
             <Show when={shareSdkState.phase === "failed"}>
               <div class="audio-note warn" role="status">{shareSdkState.message || "共享组件不可用"}</div>
-              <button class="link-btn" onClick={() => void retryShareSdk()}>重试共享组件</button>
+              <button class="link-btn" onClick={() => void retryShareSdk(voicePlatform())}>重试共享组件</button>
             </Show>
           </>}>
             <div class="share-live">
@@ -518,61 +535,52 @@ function VoiceBox() {
 
 export default function ChannelSidebar() {
   const guild = (): Guild => session.guilds.find((g) => g.id === ui.view) ?? { id: "", name: "", groups: [] };
+  const title = () => (ui.view === DM_VIEW ? "私信" : guild().name || (session.oopz && !session.me ? "OOPZ" : ""));
   return (
     <aside class="sidebar">
-      <Show
-        when={session.me}
-        fallback={
-          <>
-            <div class="sidebar-top">
-              <div class="sidebar-title">
-                <span>OOPZ</span>
-              </div>
-            </div>
-            <div class="sidebar-line" />
-            <div class="access-note">OOPZ 频道暂未接入</div>
-          </>
-        }
-      >
-        <div class="sidebar-top">
-          <div class="sidebar-title">
-            <span>{ui.view === DM_VIEW ? "私信" : guild().name}</span>
-          </div>
-        </div>
-        <div class="sidebar-line" />
-        <Show when={ui.view === DM_VIEW}><DmList /></Show>
-        <Show when={ui.view !== DM_VIEW && guild().id && accessState(guild().id) !== "ready"}>
-          <div class="access-note">
-            <Show when={accessState(guild().id) === "failed"} fallback="正在读取频道权限">
-              无法读取频道权限 <button class="retry" onClick={() => void retryAccess(guild().id)}>重试</button>
-            </Show>
-          </div>
-        </Show>
-        <div class="channel-list" hidden={ui.view === DM_VIEW}>
-          <Show when={guild().id && !guild().loaded && !guild().failed && !guild().groups.length}>
-            <ChannelSkeleton />
+      <div class="sidebar-top">
+        <div class="sidebar-title">
+          <span>{title()}</span>
+          <Show when={ui.view !== DM_VIEW && guild().platform === "oopz"}>
+            <span class="platform-tag">OOPZ</span>
           </Show>
-          <For each={guild().groups}>
-            {(grp) => {
-              const key = () => `${guild().id}/${grp.id}`;
-              const open = () => grp.loose || !ui.collapsed[key()];
-              return (
-                <>
-                  <Show when={!grp.loose && grp.channels.some(visible)}>
+        </div>
+      </div>
+      <div class="sidebar-line" />
+      <Show when={ui.view === DM_VIEW}><DmList /></Show>
+      <Show when={ui.view !== DM_VIEW && guild().id && accessState(guild().id) !== "ready"}>
+        <div class="access-note">
+          <Show when={accessState(guild().id) === "failed"} fallback="正在读取频道权限">
+            无法读取频道权限 <button class="retry" onClick={() => void retryAccess(guild().id)}>重试</button>
+          </Show>
+        </div>
+      </Show>
+      <div class="channel-list" hidden={ui.view === DM_VIEW}>
+        <Show when={guild().id && !guild().loaded && !guild().failed && !guild().groups.length}>
+          <ChannelSkeleton />
+        </Show>
+        <For each={guild().groups}>
+          {(grp) => {
+            const key = () => `${guild().id}/${grp.id}`;
+            const open = () => grp.loose || !ui.collapsed[key()];
+            return (
+              <>
+                <Show when={!grp.loose && grp.channels.some(visible)}>
                   <div class={`group ${open() ? "" : "collapsed"}`} role="button" tabIndex={0} aria-expanded={open()} onClick={() => setUi("collapsed", key(), (v) => !v)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setUi("collapsed", key(), (v) => !v); } }}>
                     <span class="caret"><Caret /></span>
                     <span class="name">{grp.name}</span>
                   </div>
-                  </Show>
-                  <For each={grp.channels.filter((c) => visible(c) && (open() || c.id === currentChannelId()))}>{(c) => <ChannelItem c={c} />}</For>
-                </>
-              );
-            }}
-          </For>
-        </div>
-        <VoiceBox />
-      </Show>
+                </Show>
+                <For each={grp.channels.filter((c) => visible(c) && (open() || c.id === currentChannelId()))}>
+                  {(c) => <ChannelItem c={c} platform={guild().platform ?? "kook"} />}
+                </For>
+              </>
+            );
+          }}
+        </For>
+      </div>
+      <Show when={session.me || session.oopz}><VoiceBox /></Show>
     </aside>
   );
 }

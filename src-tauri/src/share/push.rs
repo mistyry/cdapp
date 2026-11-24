@@ -602,6 +602,7 @@ async fn begin(
     push.started = true;
     let vendor = got.vendor;
     let cred = got.credentials;
+    let rtc_uid = got.rtc_user_id.unwrap_or_else(|| req.user_id.clone());
     if vendor == Vendor::Agora {
         super::agora_sdk::sync().await;
         if !super::agora_sdk::ready() {
@@ -620,7 +621,7 @@ async fn begin(
             &LiveParams {
                 app_id: &cred.app_id,
                 room: &cred.channel_name,
-                uid: &r.user_id,
+                uid: &rtc_uid,
                 token: &cred.token,
                 source_kind: r.source_kind,
                 source_id: r.source_id,
@@ -1010,6 +1011,7 @@ mod tests {
                     channel_name: "room".into(),
                     token: "tok".into(),
                 },
+                rtc_user_id: None,
             })
         }
 

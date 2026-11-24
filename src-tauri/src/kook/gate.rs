@@ -144,6 +144,8 @@ mod tests {
                     hoist: false,
                     permissions: everyone,
                 }],
+                private_channels: Vec::new(),
+                default_channel_id: String::new(),
             },
             t,
         );

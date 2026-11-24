@@ -1,10 +1,11 @@
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, errorText, type DenoiseMode, type InputDevice } from "../lib/api";
+import { api, errorText, type DenoiseMode, type InputDevice, type Platform } from "../lib/api";
 import { Effect, applyEffectPrefs, playEffect, playJoin } from "./effects";
 import { readAccount, writeAccount } from "../lib/accountState";
-import { channelById } from "./session/state";
+import { channelById, channelPlatform, guildOfAny, guildPlatform, scopedPlatform } from "./session/state";
+import { retryShareSdk } from "./sounds";
 import { hotkeys, onHotkey, onHotkeyHold, onHotkeyReset, onHotkeyStatus, registerHotkeyTarget } from "./hotkey";
 
 export type VoicePeer = {
@@ -37,6 +38,8 @@ export type VoicePayload = { generation: number; channelId: string; event: Voice
 
 type State = {
   channelId: string;
+  platform: Platform | null;
+  guildId: string;
   generation: number;
   phase: VoicePhase;
   reason: EndReason | null;
@@ -50,11 +53,55 @@ type State = {
   rtt: number | null;
 };
 
-const IDLE: State = { channelId: "", generation: 0, phase: "idle", reason: null, message: null, me: null, peers: [], attempt: 0, maxAttempts: 0, retryAt: null, quality: null, rtt: null };
+const IDLE: State = { channelId: "", platform: null, guildId: "", generation: 0, phase: "idle", reason: null, message: null, me: null, peers: [], attempt: 0, maxAttempts: 0, retryAt: null, quality: null, rtt: null };
 
 export const [voice, setVoice] = createStore<State>({ ...IDLE });
+export const voicePlatform = (): Platform => voice.platform ?? (voice.channelId ? channelPlatform(voice.channelId) : "kook");
 
 export const latencyLevel = (rtt: number) => (rtt >= 200 ? 1 : rtt >= 100 ? 2 : 3);
+
+const diag = (level: "info" | "warn" | "debug", message: string) => void api.clientLog(level, message).catch(() => {});
+
+const IDLE_LOG_MS = 30_000;
+const MIC_WARN_STATUSES: MicStatus[] = ["denied", "no_device", "device_lost", "error"];
+let hiddenAt: number | null = typeof document !== "undefined" && document.hidden ? Date.now() : null;
+let lastHiddenMs: number | null = null;
+const trackedDocs = new WeakSet<object>();
+const trackedWins = new WeakSet<object>();
+
+function onVisibilityChange() {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    return;
+  }
+  const hiddenMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : null;
+  hiddenAt = null;
+  if (hiddenMs !== null) lastHiddenMs = hiddenMs;
+  if (voiceActive() || (hiddenMs !== null && hiddenMs >= IDLE_LOG_MS)) {
+    diag("info", `voice visible hiddenMs=${hiddenMs ?? 0} phase=${voice.phase} micStatus=${mic.status} micMuted=${mic.muted}`);
+  }
+}
+
+function onWindowFocus() {
+  if (!voiceActive()) return;
+  const vis = typeof document !== "undefined" ? document.visibilityState : "unknown";
+  diag("info", `voice focus phase=${voice.phase} micStatus=${mic.status} micMuted=${mic.muted} visibility=${vis}`);
+}
+
+export function ensureActivityTracking() {
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function" && !trackedDocs.has(document)) {
+    trackedDocs.add(document);
+    if (document.hidden && hiddenAt === null) hiddenAt = Date.now();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function" && !trackedWins.has(window)) {
+    trackedWins.add(window);
+    window.addEventListener("focus", onWindowFocus);
+  }
+}
+
+ensureActivityTracking();
 
 type Mic = {
   muted: boolean;
@@ -172,7 +219,7 @@ export function pttDown() {
   const skip = inputMode() !== "ptt" ? "非按键说话模式" : pttHeld() ? null
     : voice.phase !== "connected" || !voice.generation ? `语音${voice.phase}`
     : mic.muted ? "麦克风已关" : output.deafened ? "耳机已关" : null;
-  if (skip) void api.clientLog("info", `按键说话按下被忽略：${skip}`).catch(() => {});
+  if (skip) diag("info", `按键说话按下被忽略：${skip}`);
   if (inputMode() !== "ptt" || pttHeld()) return;
   if (voice.phase !== "connected" || !voice.generation) return;
   if (mic.muted || output.deafened) return;
@@ -258,19 +305,34 @@ function ensureListener() {
 
 export const [canGoLive, setCanGoLive] = createSignal(false);
 
-export async function joinVoice(channelId: string, password: string | null = null) {
+export async function joinVoice(channelId: string, password: string | null = null, platformHint?: Platform) {
   if (voiceActive() && voice.channelId === channelId) return;
+  ensureActivityTracking();
+  const hit = channelById(channelId);
+  const platform = hit ? guildPlatform(hit.guildId) : (guildOfAny(channelId) ? channelPlatform(channelId) : (platformHint ?? "kook"));
+  const guildId = hit?.guildId ?? "";
+  const p = scopedPlatform(platform);
   const my = ++seq;
+  const prevMicStatus = mic.status;
+  const prevMicMuted = mic.muted;
+  const prevDeafened = output.deafened;
+  const vis = typeof document !== "undefined" ? document.visibilityState : "unknown";
+  const hiddenMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : lastHiddenMs;
+  diag(
+    "info",
+    `voice join_start platform=${platform} channel=${channelId} req=${my} micMuted=${prevMicMuted} micStatus=${prevMicStatus} deafened=${prevDeafened} inputMode=${inputMode()} visibility=${vis}${hiddenMs !== null ? ` hiddenMs=${hiddenMs}` : ""}`,
+  );
   const stoppedTest = micTest.on ? stopMicTest() : null;
   setCanGoLive(false);
-  api.goliveAllowed().then((ok) => { if (my === seq) setCanGoLive(ok); }, () => {});
+  api.goliveAllowed(p).then((ok) => { if (my === seq) setCanGoLive(ok); }, () => {});
+  if (platform === "oopz") void retryShareSdk("oopz");
   setKookFallback(false);
   joining = true;
   wanted = null;
   wantedDeaf = null;
   early = [];
   selfJoinPending = false;
-  setVoice({ ...IDLE, channelId, phase: "connecting" });
+  setVoice({ ...IDLE, channelId, platform, guildId, phase: "connecting" });
   setMic(MIC_IDLE);
   setOutput(OUT_IDLE);
   try {
@@ -282,12 +344,14 @@ export async function joinVoice(channelId: string, password: string | null = nul
     if (stoppedTest && my !== seq) return;
     const sent = mic.muted;
     const sentDeaf = output.deafened;
-    const generation = await api.voiceJoin(channelId, my, sent, sentDeaf, sentDeaf ? micBeforeDeaf : null, password);
+    const ctx = p ? { platform: p, ...(guildId && platform === "oopz" ? { guildId } : {}) } : undefined;
+    const generation = await api.voiceJoin(channelId, my, sent, sentDeaf, sentDeaf ? micBeforeDeaf : null, password, ctx);
     if (my !== seq) return;
     joining = false;
     setVoice("generation", generation);
     const buffered = early;
     early = [];
+    diag("info", `voice join_ok channel=${channelId} req=${my} gen=${generation} early=${buffered.length} wanted=${wanted} wantedDeaf=${wantedDeaf}`);
     for (const p of buffered) onVoiceEvent(p);
     const w = wanted;
     const d = wantedDeaf;
@@ -299,6 +363,7 @@ export async function joinVoice(channelId: string, password: string | null = nul
     if (my !== seq) return;
     joining = false;
     early = [];
+    diag("warn", `voice join_failed channel=${channelId} req=${my} error=${errorText(e)}`);
     setVoice({ phase: "disconnected", reason: "join_failed", message: errorText(e) });
   }
 }
@@ -391,6 +456,7 @@ export function resetVoice() {
   volumeOwner = "";
   for (const k of Object.keys(beforeMute)) delete beforeMute[k];
   micBeforeDeaf = null;
+  lastHiddenMs = null;
 }
 
 export const micFailed = () => ["denied", "no_device", "device_lost", "error"].includes(mic.status);
@@ -424,7 +490,9 @@ export async function setMuted(muted: boolean) {
   switchesTouched = true;
   if (muted) pttUp();
   const generation = voice.generation;
-  if (!voiceActive() || !generation || joining) {
+  const active = voiceActive();
+  diag("info", `voice setMuted muted=${muted} active=${active} gen=${generation} joining=${joining} prevMuted=${mic.muted} status=${mic.status}`);
+  if (!active || !generation || joining) {
     if (joining) wanted = muted;
     if (muted !== mic.muted) playEffect(muted ? Effect.MIC_MUTE : Effect.MIC_UNMUTE);
     setMic({ muted, status: muted ? "muted" : "off", message: null });
@@ -436,6 +504,7 @@ export async function setMuted(muted: boolean) {
     await api.voiceSetMic(generation, muted);
     if (voice.generation === generation) playEffect(muted ? Effect.MIC_MUTE : Effect.MIC_UNMUTE);
   } catch (e) {
+    diag("warn", `voice setMuted_err muted=${muted} gen=${generation} curGen=${voice.generation} error=${errorText(e)}`);
     if (voice.generation !== generation) return;
     setMic({ message: errorText(e) });
   } finally {
@@ -451,7 +520,9 @@ export async function setDeafened(deafened: boolean) {
   switchesTouched = true;
   if (deafened) pttUp();
   const generation = voice.generation;
-  if (!voiceActive() || !generation || joining) {
+  const active = voiceActive();
+  diag("info", `voice setDeafened deafened=${deafened} active=${active} gen=${generation} joining=${joining} prevDeaf=${output.deafened} micMuted=${mic.muted}`);
+  if (!active || !generation || joining) {
     if (joining) wantedDeaf = deafened;
     if (deafened === output.deafened) return;
     playEffect(deafened ? Effect.DEAFEN : Effect.UNDEAFEN);
@@ -471,6 +542,7 @@ export async function setDeafened(deafened: boolean) {
     await api.voiceSetDeafen(generation, deafened);
     if (voice.generation === generation) playEffect(deafened ? Effect.DEAFEN : Effect.UNDEAFEN);
   } catch (e) {
+    diag("warn", `voice setDeafened_err deafened=${deafened} gen=${generation} curGen=${voice.generation} error=${errorText(e)}`);
     if (voice.generation !== generation) return;
     setOutput({ message: errorText(e) });
   } finally {
@@ -669,6 +741,10 @@ export async function loadAudioPrefs() {
       micBeforeDeaf = deaf ? Boolean(p.muted) : null;
     }
     switchesLoaded = true;
+    diag(
+      "info",
+      `voice loadAudioPrefs muted=${Boolean(p.muted)} deafened=${Boolean(p.deafened)} pushToTalk=${p.pushToTalk === true} switchesTouched=${switchesTouched} voiceActive=${voiceActive()} joining=${joining}`,
+    );
   } catch {
   }
 }
@@ -682,6 +758,10 @@ export function onVoiceEvent(p: VoicePayload) {
   const ev = p.event;
   switch (ev.type) {
     case "state":
+      diag(
+        ev.phase === "disconnected" && ev.reason && ev.reason !== "left" ? "warn" : "info",
+        `voice state gen=${p.generation} channel=${p.channelId} phase=${ev.phase}${ev.reason ? ` reason=${ev.reason}` : ""}${ev.attempt !== undefined ? ` attempt=${ev.attempt}/${ev.max ?? "?"}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
+      );
       if (ev.phase !== "connected") pttUp();
       if (ev.phase === "disconnected") {
         setMic(MIC_IDLE);
@@ -716,6 +796,10 @@ export function onVoiceEvent(p: VoicePayload) {
       setVoice({ quality: ev.quality ?? null, rtt: ev.rtt ?? null });
       return;
     case "joined":
+      diag(
+        "info",
+        `voice joined gen=${p.generation} channel=${p.channelId} peers=${ev.peers.length} meMicOff=${ev.me.micOff} serverMute=${ev.me.serverMute} permissionSay=${ev.me.permissionSay} localMuted=${mic.muted} localMicStatus=${mic.status}`,
+      );
       setVoice({ me: ev.me, peers: ev.peers.filter((x) => x.id !== ev.me.id) });
       if (selfJoinPending) { selfJoinPending = false; playJoin(ev.me.joinVoice); }
       return;
@@ -733,23 +817,39 @@ export function onVoiceEvent(p: VoicePayload) {
       setOutput("speaking", (s) => s.filter((x) => x !== ev.id));
       return;
     case "output":
+      diag(
+        ev.message ? "warn" : "info",
+        `voice output gen=${p.generation} ${output.deafened}/${output.active} -> ${ev.deafened}/${ev.active}${ev.device ? ` dev=${ev.device}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
+      );
       if (ev.deafened) pttUp();
       setOutput({ deafened: ev.deafened, active: ev.active, device: ev.device ?? null, message: ev.message ?? null, ...(ev.deafened ? { speaking: [] } : {}) });
       return;
     case "speaking":
       setOutput("speaking", output.deafened ? [] : ev.ids);
       return;
-    case "mic":
+    case "mic": {
+      const mismatch = (ev.status === "active" && ev.muted)
+        || (ev.status === "muted" && !ev.muted)
+        || (!mic.busy && !output.busy && ev.muted !== mic.muted);
+      const level = MIC_WARN_STATUSES.includes(ev.status) || mismatch ? "warn" : "info";
+      diag(
+        level,
+        `voice mic gen=${p.generation} ${mic.status}/${mic.muted} -> ${ev.status}/${ev.muted}${ev.device ? ` dev=${ev.device}` : ""}${ev.message ? ` msg=${ev.message}` : ""}`,
+      );
       if (ev.muted || ev.status !== "active") pttUp();
       if (ev.status !== "active" || ev.muted) clearSelfSpeaking();
       setMic({ status: ev.status, muted: ev.muted, device: ev.device ?? null, message: ev.message ?? null, ...(ev.status === "active" ? {} : { level: 0 }) });
       return;
+    }
     case "mic_level":
       if (mic.status === "active") { setMic("level", ev.level); onSelfLevel(ev.level); }
       return;
     case "peer_changed": {
       const { id, ...rest } = ev.patch;
       const patch = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
+      if (voice.me?.id === id) {
+        diag("info", `voice self_peer_changed gen=${p.generation} patch=${JSON.stringify(patch)}`);
+      }
       setVoice(produce((s) => {
         if (s.me?.id === id) Object.assign(s.me, patch);
         const peer = s.peers.find((x) => x.id === id);

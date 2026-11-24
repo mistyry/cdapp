@@ -1,14 +1,23 @@
 import { listen } from "@tauri-apps/api/event";
-import { api, errorKind, errorText, MsgType, UPLOAD_LIMIT, type UploadProgress } from "../../lib/api";
+import { api, errorKind, errorText, MsgType, UPLOAD_LIMIT, type Platform, type UploadProgress } from "../../lib/api";
 import type { Message, Outgoing, OutgoingFile } from "../types";
 import { Kind } from "../../lib/content";
 import { ui, setUi, targetKey, type Reply, type Staged, type Target } from "../ui";
-import { canSend, msgKey } from "./access";
+import { canSend, isUnjoinedKookVoice, msgKey, SEND_BLOCK_TEXT } from "./access";
 import { plainContent, stamp, toMessage } from "./convert";
 import { dmOf, loadDmHistory, noteDmMessage } from "./dm";
 import { append, freshen, genOf, jumpLatest, loadHistory, settleFetched, trackFetch, untrackFetch } from "./history";
 import { setPreview } from "./gateway";
-import { isDmKey, session, setSession, st } from "./state";
+import { guildOfAny, guildPlatform, isDmKey, platformGen, platformMeId, platformMeUser, scopedPlatform, session, setSession } from "./state";
+
+function targetCtx(channelId: string): { platform: Platform; guildId?: string; chatCode?: string } {
+  if (isDmKey(channelId)) {
+    const chatCode = channelId.slice(3);
+    return { platform: dmOf(chatCode)?.platform ?? "kook", chatCode };
+  }
+  const g = guildOfAny(channelId);
+  return { platform: g?.platform ?? "kook", guildId: g?.id };
+}
 
 let seq = 0;
 
@@ -52,7 +61,7 @@ export function watchProgress(): Promise<void> {
   return progressInit;
 }
 
-export async function uploadFile(o: Outgoing, gen: number): Promise<string | null> {
+export async function uploadFile(o: Outgoing, gen: number, platform: Platform): Promise<string | null> {
   const f = o.file!;
   if (f.url) return f.url;
   const body = fileBodies.get(o.localId);
@@ -62,12 +71,12 @@ export async function uploadFile(o: Outgoing, gen: number): Promise<string | nul
   }
   const uploadId = `${o.localId}-${++seq}`;
   patchOutgoing(o.channelId, o.localId, { status: "uploading", error: undefined, file: { ...f, uploadId, sent: 0 } });
-  const current = () => gen === st.account && findOutgoing(o.channelId, o.localId)?.file?.uploadId === uploadId;
+  const current = () => gen === platformGen(platform) && findOutgoing(o.channelId, o.localId)?.file?.uploadId === uploadId;
   try {
     await watchProgress();
     const bytes = new Uint8Array(await body.arrayBuffer());
     if (!current()) return null;
-    const { url } = await api.upload(uploadId, f.name, bytes);
+    const { url } = await api.upload(uploadId, f.name, bytes, scopedPlatform(platform));
     if (!current()) return null;
     const cur = findOutgoing(o.channelId, o.localId)!;
     patchOutgoing(o.channelId, o.localId, { file: { ...cur.file!, url, uploadId: undefined, sent: f.size } });
@@ -79,17 +88,19 @@ export async function uploadFile(o: Outgoing, gen: number): Promise<string | nul
 }
 
 export async function deliver(o: Outgoing, after?: Promise<void>) {
-  const gen = st.account;
-  const me = session.me!;
+  const { platform, guildId, chatCode } = targetCtx(o.channelId);
+  const gen = platformGen(platform);
+  const me = platformMeUser(platform);
+  if (!me) return;
   let content = o.text;
-  let kind: number = MsgType.KMARKDOWN;
+  let kind: number = platform === "oopz" ? MsgType.TEXT : MsgType.KMARKDOWN;
   if (o.file) {
-    const url = await uploadFile(o, gen);
+    const url = await uploadFile(o, gen, platform);
     if (!url) return;
     if (after) {
       patchOutgoing(o.channelId, o.localId, { status: "sending", error: undefined });
       await after;
-      if (gen !== st.account) return;
+      if (gen !== platformGen(platform)) return;
     }
     const cur = findOutgoing(o.channelId, o.localId);
     if (!cur) return;
@@ -100,27 +111,33 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
   patchOutgoing(o.channelId, o.localId, { status: "sending", error: undefined });
   try {
     let id: string, createAt: number;
+    let rawTimestamp: string | undefined;
+    const p = scopedPlatform(platform);
     if (isDmKey(o.channelId)) {
       const peer = dmOf(o.channelId.slice(3))?.target;
       if (!peer?.id || peer.system) {
         patchOutgoing(o.channelId, o.localId, { status: "failed", error: "私信会话不可用" });
         return;
       }
-      const r = await api.sendDirect(peer.id, kind, content, o.reply?.id);
-      if (gen !== st.account) return;
+      const r = await api.sendDirect(peer.id, kind, content, o.reply?.id, p ? { chatCode, platform: p } : undefined);
+      if (gen !== platformGen(platform)) return;
       id = r.id;
       createAt = r.createAt || Date.now();
+      rawTimestamp = r.rawTimestamp || undefined;
     } else {
-      const r = await api.sendMessage(o.channelId, kind, content, o.reply?.id);
-      if (gen !== st.account) return;
-      id = String(r.msg_id ?? `local-${o.localId}`);
+      const r = await api.sendMessage(o.channelId, kind, content, o.reply?.id, p ? { guildId, platform: p } : undefined);
+      if (gen !== platformGen(platform)) return;
+      id = String(r.msg_id ?? r.id ?? `local-${o.localId}`);
       createAt = Number(r.msg_timestamp ?? Date.now());
+      rawTimestamp = r.raw_timestamp ? String(r.raw_timestamp) : undefined;
     }
     const sent: Message = {
       id, author: me.id, createAt, ...stamp(createAt),
       type: kind === MsgType.FILE ? Kind.CARD : kind, content: kind === MsgType.FILE ? fileCard(o.file!) : content, quote: o.reply
         ? { id: o.reply.id, authorId: o.reply.authorId, author: o.reply.author, type: o.reply.type ?? Kind.KMARKDOWN, content: o.reply.content ?? o.reply.text, text: o.reply.text }
         : undefined,
+      ...(platform === "oopz" ? { platform, guildId } : {}),
+      ...(rawTimestamp ? { rawTimestamp } : {}),
     };
     const mine = [...(session.messages[o.channelId] ?? [])].reverse().find((m) => m.author === me.id && m.name);
     sent.name = mine?.name ?? me.name;
@@ -131,7 +148,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     patchOutgoing(o.channelId, o.localId, null);
     fileBodies.delete(o.localId);
   } catch (e) {
-    if (gen !== st.account) return;
+    if (gen !== platformGen(platform)) return;
     const kind = errorKind(e);
     patchOutgoing(o.channelId, o.localId, { status: kind === "uncertain" ? "uncertain" : "failed", error: errorText(e) });
   }
@@ -147,6 +164,7 @@ export function checkFile(size: number): string | null {
 
 export function stageFiles(target: Target, files: File[]): string[] {
   if (!canSend(target)) return files.length ? ["当前会话不能发送文件"] : [];
+  const platform = target.kind === "dm" ? (dmOf(target.chatId)?.platform ?? "kook") : target.kind === "channel" ? guildPlatform(target.guildId) : "kook";
   const key = targetKey(target);
   const errors: string[] = [];
   const add: Staged[] = [];
@@ -156,9 +174,14 @@ export function stageFiles(target: Target, files: File[]): string[] {
       errors.push(`${f.name || "文件"}：${err}`);
       continue;
     }
+    const image = IMAGE_TYPES.includes(f.type);
+    if (platform === "oopz" && !image) {
+      errors.push(`${f.name || "文件"}：OOPZ 仅支持发送图片`);
+      continue;
+    }
     const id = `s${Date.now().toString(36)}-${++seq}`;
     fileBodies.set(id, f);
-    add.push({ id, channelId: msgKey(target), name: f.name || "file", size: f.size, image: IMAGE_TYPES.includes(f.type) });
+    add.push({ id, channelId: msgKey(target), name: f.name || "file", size: f.size, image });
   }
   if (add.length) setUi("staged", key, (l) => [...(l ?? []), ...add]);
   return errors;
@@ -221,23 +244,30 @@ export function post(channelId: string, text: string, reply?: Reply): Promise<vo
 
 export function retry(channelId: string, localId: string) {
   const o = findOutgoing(channelId, localId);
-  if (!o || o.status !== "failed" || !session.me) return;
+  const { platform } = targetCtx(channelId);
+  if (!o || o.status !== "failed" || !platformMeId(platform)) return;
   void deliver(o);
 }
 
 export async function verify(channelId: string, localId: string) {
   const o = findOutgoing(channelId, localId);
-  const me = session.me;
+  const { platform, guildId } = targetCtx(channelId);
+  const me = platformMeId(platform);
   if (!o || o.status !== "uncertain" || !me) return;
-  const gen = st.account;
+  if (isUnjoinedKookVoice(channelId)) {
+    patchOutgoing(channelId, localId, { status: "uncertain", error: SEND_BLOCK_TEXT.voice });
+    return;
+  }
+  const gen = platformGen(platform);
   patchOutgoing(channelId, localId, { status: "sending", error: undefined });
   try {
     if (session.history[channelId]?.newer) {
       const lg = genOf(channelId);
       const log = trackFetch(channelId);
       try {
-        const page = await api.messages(channelId);
-        if (gen === st.account && lg === genOf(channelId) && session.messages[channelId]) {
+        const p = scopedPlatform(platform);
+        const page = await api.messages(channelId, undefined, p ? { guildId, platform: p } : undefined);
+        if (gen === platformGen(platform) && lg === genOf(channelId) && session.messages[channelId]) {
           const fetched = settleFetched(channelId, page.items.map(toMessage), log);
           setSession("messages", channelId, (l) => freshen(l, fetched));
         }
@@ -245,10 +275,10 @@ export async function verify(channelId: string, localId: string) {
         untrackFetch(channelId, log);
       }
     } else await (isDmKey(channelId) ? loadDmHistory(channelId.slice(3)) : loadHistory(channelId));
-    if (gen !== st.account) return;
+    if (gen !== platformGen(platform)) return;
     patchOutgoing(channelId, localId, { status: "uncertain", error: "无法确认发送结果" });
   } catch (e) {
-    if (gen === st.account) patchOutgoing(channelId, localId, { status: "uncertain", error: errorText(e) });
+    if (gen === platformGen(platform)) patchOutgoing(channelId, localId, { status: "uncertain", error: errorText(e) });
   }
 }
 

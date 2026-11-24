@@ -175,6 +175,7 @@ pub fn run() {
             commands::oopz_login_sms,
             commands::oopz_login_password,
             commands::oopz_logout,
+            commands::set_active_platform,
             commands::storage_info,
             commands::theme_preferences,
             commands::set_theme_mode,
@@ -187,6 +188,7 @@ pub fn run() {
             commands::sound_sync,
             commands::denoise_sync,
             commands::share_sdk_sync,
+            commands::share_telemetry,
             #[cfg(windows)]
             commands::share_preview_open,
             #[cfg(windows)]

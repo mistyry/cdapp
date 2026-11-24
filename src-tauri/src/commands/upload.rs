@@ -2,10 +2,10 @@ use std::sync::Mutex;
 
 use tauri::{AppHandle, Emitter, State};
 
-use super::{AppState, lock, with_api};
+use super::{AppState, lock, resolve_platform};
 use crate::error::{AppError, AppResult};
 use crate::kook::api::check_upload;
-use crate::kook::model::Asset;
+use crate::platform::{Asset, Platform};
 
 #[tauri::command]
 pub async fn upload(
@@ -20,6 +20,12 @@ pub async fn upload(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
     };
+    let explicit = match header("x-platform").as_deref() {
+        Some("oopz") => Some(Platform::Oopz),
+        Some("kook") => Some(Platform::Kook),
+        _ => None,
+    };
+    let platform = resolve_platform(&state, explicit)?;
     let id = header("x-upload-id").ok_or_else(|| AppError::Other("缺少上传 ID".into()))?;
     let name = header("x-file-name")
         .and_then(|n| {
@@ -33,18 +39,18 @@ pub async fn upload(
         return Err(AppError::Other("上传内容格式错误".into()));
     };
     let bytes = bytes.clone();
-    check_upload(bytes.len() as u64)?;
+    check_upload(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
     let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
     lock(&state)?.uploads.insert(id.clone(), cancel.clone());
     let pid = id.clone();
-    let progress = move |sent: u64, total: u64| {
+    let progress = Box::new(move |sent: u64, total: u64| {
         let _ = app.emit(
             "upload://progress",
             serde_json::json!({ "id": pid, "sent": sent, "total": total }),
         );
-    };
+    });
     let r = tokio::select! {
-        r = with_api(&state, move |a| async move { a.upload(name, bytes, progress).await }) => r,
+        r = platform.backend().upload(&state, name, bytes, progress) => r,
         () = cancel.notified() => Err(AppError::Cancelled),
     };
     if let Ok(mut s) = state.lock() {

@@ -16,7 +16,7 @@ mock.module("@tauri-apps/api/core", () => ({
 }));
 mock.module("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 
-const { retryAccess, enterVoice, voiceBlock, visible, pwPrompt, cancelPassword, session, setSession, selectGuild, selectChannel, openDm, send, canSend, logout, logoutAll, logoutKook, logoutOopz, loginKookComplete, enterWorkspace, openPlatformLogin, setOopzSession, enter, expire, retry, verify, discard, boot, skipRestore, loadGuilds, loadOlder, loadHistory, onGatewayStatus, onEvent, reconnectNow, ensureMembers, loadMoreMembers, refreshMembers, sendBlock, loadAccess, jumpTo, loadNewer, jumpLatest, plainContent, editMessage, deleteMessage, toggleReaction, isReacting, reactFailed, canEdit, canDelete, canReact, stageFiles, submit, cancelUpload, unstage, onUploadProgress, cardFileSrcs, loadDms, selectDm, openDmWith, loadDmOlder, loadDmHistory, dmKey, dmUnreadTotal, readCurrent, msgKey, liveOf } = await import("../session");
+const { retryAccess, enterVoice, voiceBlock, visible, pwPrompt, cancelPassword, session, setSession, selectGuild, selectChannel, openDm, send, canSend, logout, logoutAll, logoutKook, logoutOopz, loginKookComplete, enterWorkspace, openPlatformLogin, setOopzSession, enter, expire, expireOopz, retry, verify, discard, boot, skipRestore, loadGuilds, loadOlder, loadHistory, onGatewayStatus, onEvent, reconnectNow, ensureMembers, loadMoreMembers, refreshMembers, sendBlock, SEND_BLOCK_TEXT, isChatChannel, loadAccess, jumpTo, loadNewer, jumpLatest, plainContent, editMessage, deleteMessage, toggleReaction, isReacting, reactFailed, canEdit, canDelete, canReact, stageFiles, submit, cancelUpload, unstage, onUploadProgress, cardFileSrcs, loadDms, selectDm, openDmWith, loadDmOlder, loadDmHistory, dmKey, dmUnreadTotal, readCurrent, msgKey, liveOf } = await import("../session");
 const { ui, setUi, currentKey, setStageCollapsed } = await import("../ui");
 
 const VIEW = 1 << 11, SEND = 1 << 12;
@@ -3655,15 +3655,20 @@ test("核对不把最新页拼接到跳转历史片段", async () => {
   expect(box()[0].status).toBe("uncertain");
 });
 
-test("仅 OOPZ 启动恢复进入占位态且不发 KOOK 请求", async () => {
+test("仅 OOPZ 启动恢复进入就绪态且不发 KOOK 请求", async () => {
   auto.restore_session = () => ({ status: "none" });
   auto.oopz_restore_session = () => ({ status: "ready", me: { uid: "o1", pid: "1001", name: "OopzUser", avatar: "" } });
+  auto.guilds = () => [];
+  auto.dm_chats = () => ({ items: [], page: 1, pageTotal: 1, total: 0 });
   calls.length = 0;
   await boot();
   expect(session.phase).toBe("ready");
   expect(session.me).toBeNull();
   expect(session.oopz).toEqual({ uid: "o1", pid: "1001", name: "OopzUser", avatar: "" });
-  expect(calls.some((c) => c.cmd === "guilds" || c.cmd === "gateway_start" || c.cmd === "me")).toBe(false);
+  expect(calls.some((c) => c.cmd === "me" || c.cmd === "guild_folders")).toBe(false);
+  expect(calls.some((c) => (c.cmd === "guilds" || c.cmd === "gateway_start" || c.cmd === "dm_chats") && c.args?.platform !== "oopz")).toBe(false);
+  expect(calls.some((c) => c.cmd === "guilds" && c.args?.platform === "oopz")).toBe(true);
+  expect(calls.some((c) => c.cmd === "gateway_start" && c.args?.platform === "oopz")).toBe(true);
 });
 
 test("双平台启动恢复同时保留 KOOK 与 OOPZ 会话", async () => {
@@ -3878,7 +3883,7 @@ test("openPlatformLogin 后触发 expire 清理僵尸 KOOK 会话并保留登录
   expect(session.oopz).toBeNull();
   expect(session.notice).toBe("登录已失效：会话已失效");
   expect(session.error).toBe("KOOK 登录已失效：会话已失效");
-  expect(calls.some((c) => c.cmd === "voice_leave")).toBe(true);
+  expect(calls.filter((c) => c.cmd === "voice_leave").map((c) => c.args)).toEqual([undefined]);
 
   await enterWorkspace();
   expect(session.phase).toBe("login");
@@ -3896,7 +3901,7 @@ test("openPlatformLogin 后触发 expire 清理僵尸 KOOK 会话并保留登录
   expect(session.oopz?.uid).toBe("o1");
   expect(session.notice).toBe("登录已失效：凭据过期");
   expect(session.error).toBe("KOOK 登录已失效：凭据过期");
-  expect(calls.some((c) => c.cmd === "voice_leave")).toBe(true);
+  expect(calls.filter((c) => c.cmd === "voice_leave").map((c) => c.args)).toEqual([{ platform: "kook" }]);
 
   await enterWorkspace();
   expect(session.phase).toBe("ready");
@@ -3969,4 +3974,359 @@ test("logoutOopz 仅在退出回登录页时重置语音状态，双登时不影
   expect(vs.voice.channelId).toBe("V1");
   expect(vs.voice.phase).toBe("connecting");
   expect(calls.some((c) => c.cmd === "voice_leave")).toBe(false);
+});
+
+test("双登打开 login 弹窗时保留 OOPZ 工作区与语音，单端 OOPZ 在 login 阶段退出或失效均执行全量清理", async () => {
+  await logout();
+  auto.me = () => ({ id: "k1", username: "kooker" });
+  auto.guilds = ({ platform } = {}) =>
+    platform === "oopz" ? [{ id: "og1", name: "Oopz" }] : [{ id: "kg1", name: "Kook" }];
+  auto.channels = ({ guildId }) =>
+    guildId === "og1" ? [raw("ov1", "开黑", 2)] : [raw("kt1", "综合", 1)];
+  auto.guild_access = ({ guildId }) => access(guildId, { everyone: VIEW | SEND | (1 << 15) });
+  auto.voice_join = () => 9;
+
+  await enter({ id: "k1", username: "kooker" });
+  setOopzSession({ uid: "o1", pid: "1001", name: "oopzer", avatar: "" });
+  await enterWorkspace();
+  await flush();
+  await flush();
+  await selectGuild("og1");
+  await enterVoice("ov1");
+  expect(vs.voice.channelId).toBe("ov1");
+  expect(vs.voicePlatform()).toBe("oopz");
+
+  openPlatformLogin("kook");
+  calls.length = 0;
+  expire("KOOK 已过期");
+  expect(session.phase).toBe("login");
+  expect(session.loginTarget).toBe("kook");
+  expect(session.oopz?.uid).toBe("o1");
+  expect(session.guilds.map((g) => g.id)).toEqual(["og1"]);
+  expect(vs.voice.channelId).toBe("ov1");
+  expect(calls.some((c) => c.cmd === "voice_leave")).toBe(false);
+
+  await enterWorkspace();
+  expect(session.phase).toBe("ready");
+  expect(vs.voice.channelId).toBe("ov1");
+
+  openPlatformLogin("kook");
+  calls.length = 0;
+  expireOopz("OOPZ 失效");
+  await flush();
+  expect(session.phase).toBe("login");
+  expect(session.loginTarget).toBe("kook");
+  expect(session.oopz).toBeNull();
+  expect(session.guilds).toEqual([]);
+  expect(vs.voice.channelId).toBe("");
+  expect(calls.filter((c) => c.cmd === "voice_leave").map((c) => c.args)).toEqual([{ platform: "oopz" }]);
+
+  setOopzSession({ uid: "o2", pid: "1002", name: "oopzer2", avatar: "" });
+  await enterWorkspace();
+  await selectGuild("og1");
+  await vs.startMicTest();
+  expect(vs.micTest.on).toBe(true);
+  openPlatformLogin("kook");
+  calls.length = 0;
+  await logoutOopz();
+  await flush();
+  expect(session.phase).toBe("login");
+  expect(session.oopz).toBeNull();
+  expect(session.guilds).toEqual([]);
+  expect(vs.micTest.on).toBe(false);
+  expect(calls.some((c) => c.cmd === "mic_test" && c.args.on === false)).toBe(true);
+});
+
+test("KOOK 语音频道文字聊天：未加入跳过自动选中、拦截发言与 403 拉取，加入后可收发改删并标已读", async () => {
+  auto.guild_access = ({ guildId }) => ({
+    ...access(guildId, { everyone: VIEW | SEND | CONNECT | (1 << 18) }),
+    defaultChannelId: "A-voice",
+  });
+  auto.channels = () => [raw("A-voice", "语音频道", 2), raw("A-t1", "综合", 1)];
+  auto.voice_join = () => 91;
+
+  await selectGuild("A");
+  const voiceCh = session.guilds[0]!.groups[0]!.channels[0]!;
+  expect(isChatChannel(session.guilds[0]!, voiceCh)).toBe(true);
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+
+  setUi("lastChannel", "A", "A-voice");
+  await selectGuild("B");
+  await selectGuild("A");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+
+  const unjoinedTarget = { kind: "channel", guildId: "A", channelId: "A-voice" } as const;
+  expect(sendBlock(unjoinedTarget)).toBe("voice");
+  expect(SEND_BLOCK_TEXT.voice).toBe("加入语音频道后才能发言");
+  expect(SEND_BLOCK_TEXT.voice).not.toMatch(/[，,()（）·]/);
+  expect(canSend(unjoinedTarget)).toBe(false);
+  expect(send(unjoinedTarget, "未入房消息")).toBe(false);
+
+  calls.length = 0;
+  await loadHistory("A-voice");
+  expect(calls.some((c) => c.cmd === "messages" && c.args.channelId === "A-voice")).toBe(false);
+  expect(session.error).toBeNull();
+
+  auto.channels = () => [raw("A-voice", "语音频道", 2)];
+  auto.guild_access = ({ guildId }) => access(guildId, { everyone: VIEW | SEND | CONNECT | (1 << 18) });
+  await selectGuild("B");
+  setUi("lastChannel", "A", "A-voice");
+  await selectGuild("A");
+  expect(ui.target).toEqual({ kind: "none" });
+
+  await enterVoice("A-voice");
+  ev(91, { type: "state", phase: "connected" }, "A-voice");
+  auto.messages = () => pg([{ id: "v0", rong_id: "v0", type: 9, content: "历史消息", create_at: 100, author: { id: "u2", username: "队友" } }], false);
+  await selectChannel("A-voice");
+  expect(ui.target).toEqual(unjoinedTarget);
+  expect(sendBlock()).toBeNull();
+  expect(canSend()).toBe(true);
+  expect(session.messages["A-voice"]?.map((m) => m.id)).toEqual(["v0"]);
+
+  setSession("unread", "A-voice", { guildId: "A", unread: true, mentions: 0, readAt: 0 });
+  readCurrent();
+  await flush();
+  expect(calls.some((c) => c.cmd === "mark_read" && c.args.channelId === "A-voice" && c.args.msgId === "v0")).toBe(true);
+
+  auto.send_message = () => ({ msg_id: "v1", msg_timestamp: 200 });
+  expect(submit(ui.target, "语音房发言")).toBe(true);
+  await flush();
+  expect(calls.some((c) => c.cmd === "send_message" && c.args.channelId === "A-voice" && c.args.content === "语音房发言")).toBe(true);
+  expect(session.messages["A-voice"]?.some((m) => m.id === "v1")).toBe(true);
+
+  push("A-voice", "v2", 300);
+  expect(session.messages["A-voice"]?.some((m) => m.id === "v2")).toBe(true);
+  expect(canEdit("A-voice", session.messages["A-voice"]!.find((m) => m.id === "v1")!)).toBe(true);
+  expect(canReact("A-voice")).toBe(true);
+
+  await selectGuild("B");
+  await selectGuild("A");
+  expect(ui.target).toEqual(unjoinedTarget);
+
+  await vs.leaveVoice();
+  expect(ui.target).toEqual(unjoinedTarget);
+  expect(sendBlock()).toBe("voice");
+  expect(canSend()).toBe(false);
+  expect(canEdit("A-voice", session.messages["A-voice"]!.find((m) => m.id === "v1")!)).toBe(false);
+  expect(canReact("A-voice")).toBe(false);
+
+  calls.length = 0;
+  await loadHistory("A-voice");
+  await loadOlder("A-voice");
+  onGatewayStatus({ state: "ready", kind: "rebuilt" });
+  for (let i = 0; i < 4; i++) await flush();
+  readCurrent();
+  expect(calls.some((c) => c.cmd === "messages" && c.args.channelId === "A-voice")).toBe(false);
+  expect(calls.some((c) => c.cmd === "mark_read" && c.args.channelId === "A-voice")).toBe(false);
+  expect(session.error).toBeNull();
+  expect(session.recovery).not.toBe("partial");
+
+  auto.channels = () => [raw("A-voice", "语音频道", 2), raw("A-t1", "综合", 1)];
+  await (await import("../session/nav")).reloadChannels("A");
+  await selectGuild("A");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+  auto.channels = () => [raw("A-voice", "语音频道", 2), withOw("A-t1", "综合", [{ roleId: 0, allow: 0, deny: VIEW }])];
+  await (await import("../session/nav")).reloadChannels("A");
+  expect(ui.target).toEqual({ kind: "none" });
+});
+
+test("voice 诊断日志记录加入、切换、事件、micFailed 告警与前后台时长，且不记录 mic_level 或密码", async () => {
+  const clientLogs = () => calls.filter((c) => c.cmd === "client_log").map((c) => c.args as { level: string; message: string });
+
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+
+  try {
+    const docListeners = new Map<string, Array<() => void>>();
+    const winListeners = new Map<string, Array<() => void>>();
+    const fakeDoc = {
+      hidden: false,
+      visibilityState: "visible",
+      hasFocus: () => true,
+      addEventListener: (type: string, cb: () => void) => {
+        const list = docListeners.get(type) ?? [];
+        list.push(cb);
+        docListeners.set(type, list);
+      },
+    };
+    const fakeWin = {
+      addEventListener: (type: string, cb: () => void) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(cb);
+        winListeners.set(type, list);
+      },
+    };
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: fakeDoc });
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: fakeWin });
+
+    calls.length = 0;
+    auto.audio_prefs = () => ({ input: null, output: null, gain: 100, master: 100, effectVolume: 50, effectsOff: [], muted: false, deafened: false, pushToTalk: true });
+    await vs.loadAudioPrefs();
+    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("loadAudioPrefs") && l.message.includes("pushToTalk=true"))).toBe(true);
+    await vs.setInputMode("voice");
+
+    calls.length = 0;
+    auto.voice_join = () => 77;
+    await vs.joinVoice("V1", "secret-pass");
+    const joinLogs = clientLogs();
+    expect(joinLogs.some((l) => l.level === "info" && l.message.includes("join_start") && l.message.includes("channel=V1"))).toBe(true);
+    expect(joinLogs.some((l) => l.level === "info" && l.message.includes("join_ok") && l.message.includes("gen=77"))).toBe(true);
+    expect(joinLogs.every((l) => !l.message.includes("secret-pass"))).toBe(true);
+
+    calls.length = 0;
+    ev(77, { type: "joined", me: peer("me", { micOff: false, permissionSay: true }), peers: [] });
+    ev(77, { type: "state", phase: "connected" });
+    ev(77, { type: "output", deafened: false, active: true, device: "扬声器" });
+    ev(77, { type: "mic", status: "active", muted: false, device: "麦克风" });
+    ev(77, { type: "mic_level", level: 65 });
+    ev(77, { type: "mic_level", level: 82 });
+    ev(77, { type: "peer_changed", patch: { id: "me", serverMute: true } });
+
+    const activeLogs = clientLogs();
+    expect(activeLogs.some((l) => l.message.includes("voice joined") && l.message.includes("permissionSay=true"))).toBe(true);
+    expect(activeLogs.some((l) => l.message.includes("voice state") && l.message.includes("phase=connected"))).toBe(true);
+    expect(activeLogs.some((l) => l.message.includes("voice output") && l.message.includes("false/false -> false/true"))).toBe(true);
+    expect(activeLogs.some((l) => l.level === "info" && l.message.includes("voice mic") && l.message.includes("active/false"))).toBe(true);
+    expect(activeLogs.some((l) => l.message.includes("self_peer_changed") && l.message.includes("serverMute"))).toBe(true);
+    expect(activeLogs.some((l) => l.message.includes("mic_level"))).toBe(false);
+
+    calls.length = 0;
+    ev(77, { type: "mic", status: "denied", muted: false, message: "权限被拒绝" });
+    expect(vs.micFailed()).toBe(true);
+    expect(vs.micText()).toBe("麦克风权限被拒绝");
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("denied/false"))).toBe(true);
+
+    calls.length = 0;
+    ev(77, { type: "mic", status: "muted", muted: true, message: "状态不一致" });
+    expect(vs.micFailed()).toBe(false);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("denied/false -> muted/true"))).toBe(true);
+
+    calls.length = 0;
+    auto.voice_set_mic = () => Promise.reject({ kind: "rejected", message: "切麦失败" });
+    await vs.setMuted(false);
+    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("setMuted muted=false"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("setMuted_err") && l.message.includes("切麦失败"))).toBe(true);
+
+    calls.length = 0;
+    auto.voice_set_deafen = () => Promise.reject({ kind: "rejected", message: "闭耳失败" });
+    await vs.setDeafened(true);
+    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("setDeafened deafened=true"))).toBe(true);
+    expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("setDeafened_err") && l.message.includes("闭耳失败"))).toBe(true);
+
+    calls.length = 0;
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    now += 35_000;
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    for (const cb of winListeners.get("focus") ?? []) cb();
+    const bgLogs = clientLogs();
+    expect(bgLogs.some((l) => l.level === "info" && l.message.includes("voice visible") && l.message.includes("hiddenMs=35000") && l.message.includes("phase=connected"))).toBe(true);
+    expect(bgLogs.some((l) => l.level === "info" && l.message.includes("voice focus") && l.message.includes("phase=connected"))).toBe(true);
+
+    await vs.leaveVoice();
+    calls.length = 0;
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    now += 5_000;
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    for (const cb of winListeners.get("focus") ?? []) cb();
+    expect(clientLogs()).toEqual([]);
+
+    fakeDoc.hidden = true;
+    fakeDoc.visibilityState = "hidden";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    now += 31_000;
+    fakeDoc.hidden = false;
+    fakeDoc.visibilityState = "visible";
+    for (const cb of docListeners.get("visibilitychange") ?? []) cb();
+    expect(clientLogs().some((l) => l.level === "info" && l.message.includes("hiddenMs=31000"))).toBe(true);
+  } finally {
+    Date.now = realNow;
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    delete auto.voice_set_mic;
+    delete auto.voice_set_deafen;
+    await vs.leaveVoice();
+  }
+});
+
+test("未加入 KOOK 语音频道时核对不确定消息不拉取历史并保留语音提示", async () => {
+  auto.guild_access = ({ guildId }) => access(guildId, { everyone: VIEW | SEND | CONNECT | (1 << 18) });
+  auto.channels = () => [raw("A-voice", "语音频道", 2), raw("A-t1", "综合", 1)];
+  auto.voice_join = () => 92;
+
+  await selectGuild("A");
+  await enterVoice("A-voice");
+  ev(92, { type: "state", phase: "connected" }, "A-voice");
+  await selectChannel("A-voice");
+
+  auto.send_message = fail("uncertain");
+  expect(submit(ui.target, "语音房未确认")).toBe(true);
+  await flush();
+  const o = session.outbox["A-voice"]?.[0];
+  expect(o?.status).toBe("uncertain");
+
+  await vs.leaveVoice();
+  setSession("history", "A-voice", { end: false, loading: false, failed: false, newer: true });
+  calls.length = 0;
+
+  await verify("A-voice", o!.localId);
+  expect(calls.some((c) => c.cmd === "messages" && c.args.channelId === "A-voice")).toBe(false);
+  expect(session.outbox["A-voice"]?.[0]).toMatchObject({
+    localId: o!.localId,
+    status: "uncertain",
+    error: SEND_BLOCK_TEXT.voice,
+  });
+
+  setSession("history", "A-voice", { end: false, loading: false, failed: false, newer: false });
+  calls.length = 0;
+
+  await verify("A-voice", o!.localId);
+  expect(calls.some((c) => c.cmd === "messages" && c.args.channelId === "A-voice")).toBe(false);
+  expect(session.outbox["A-voice"]?.[0]).toMatchObject({
+    localId: o!.localId,
+    status: "uncertain",
+    error: SEND_BLOCK_TEXT.voice,
+  });
+});
+
+test("setMuted 在途时到达的瞬态 mic 事件记为 info 而非误报 warn", async () => {
+  const clientLogs = () => calls.filter((c) => c.cmd === "client_log").map((c) => c.args as { level: string; message: string });
+
+  auto.voice_join = () => 88;
+  await vs.joinVoice("V1");
+  ev(88, { type: "state", phase: "connected" });
+  ev(88, { type: "mic", status: "active", muted: false, device: "麦克风" });
+
+  hold.add("voice_set_mic");
+  const p = vs.setMuted(true);
+  expect(vs.mic.busy).toBe(true);
+  expect(vs.mic.muted).toBe(true);
+
+  calls.length = 0;
+  ev(88, { type: "mic", status: "active", muted: false, device: "麦克风" });
+  const transientLogs = clientLogs();
+  expect(transientLogs.some((l) => l.level === "info" && l.message.includes("voice mic") && l.message.includes("active/false"))).toBe(true);
+  expect(transientLogs.some((l) => l.level === "warn")).toBe(false);
+
+  release("voice_set_mic", null);
+  await p;
+  expect(vs.mic.busy).toBe(false);
+
+  calls.length = 0;
+  ev(88, { type: "mic", status: "muted", muted: true, device: "麦克风" });
+  expect(clientLogs().some((l) => l.level === "warn" && l.message.includes("voice mic") && l.message.includes("active/false -> muted/true"))).toBe(true);
+
+  await vs.leaveVoice();
 });

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -38,21 +37,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReadyKind {
-    New,
-    Resumed,
-    Rebuilt,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum GatewayEvent {
-    Ready { session_id: String, kind: ReadyKind },
-    Event(Value),
-    Disconnected { reason: String, retry_in: Duration },
-    Expired(String),
-}
+pub use crate::platform::types::{GatewayEvent, ReadyKind};
 
 struct Session {
     url: String,

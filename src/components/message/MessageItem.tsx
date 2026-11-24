@@ -4,7 +4,7 @@ import { Ellipsis, MessageSquare, Pencil, Reply, SmilePlus, Trash2 } from "lucid
 import type { Message, Reaction } from "../../stores/types";
 import { emojiUrl, safeUrl } from "../../lib/kmarkdown";
 import { Kind, isText, label, parseCards, sizeText } from "../../lib/content";
-import { canDelete, canEdit, canReact, deleteMessage, editMessage, isReacting, reactFailed, jumpTo, plainContent, session, toggleReaction } from "../../stores/session";
+import { canDelete, canEdit, canReact, deleteMessage, dmPlatform, editMessage, guildPlatform, isReacting, reactFailed, jumpTo, plainContent, session, toggleReaction } from "../../stores/session";
 import { currentKey, currentMsgKey, setUi } from "../../stores/ui";
 import Avatar from "../common/Avatar";
 import Kmd, { open } from "./Kmd";
@@ -257,7 +257,11 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
             </Show>
             <Show when={menu() === "picker"}>
               <Portal><EmojiPicker class="react-picker" style={pickerPos()} trigger={() => reactBtn}
-                purpose={{ use: "react", guildId: ui.target.kind === "channel" ? ui.target.guildId : null }}
+                purpose={{
+                  use: "react",
+                  guildId: ui.target.kind === "channel" ? ui.target.guildId : null,
+                  platform: p.msg.platform ?? (ui.target.kind === "dm" ? dmPlatform(ui.target.chatId) : ui.target.kind === "channel" ? guildPlatform(ui.target.guildId) : undefined),
+                }}
                 onReflow={reflow}
                 onPick={(x) => (react(reactionOf(x)), reactBtn?.focus())}
                 onClose={(refocus) => (setMenu(""), refocus && reactBtn?.focus())} /></Portal>

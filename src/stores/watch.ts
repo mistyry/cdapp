@@ -3,13 +3,14 @@ import { createStore } from "solid-js/store";
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, type WatchEvent } from "../lib/api";
+import { api, errorText, type WatchEvent } from "../lib/api";
 import { PIP_EVENT, type PipMessage } from "../lib/pip";
 import { ScreenDecoder } from "../lib/screenDecoder";
 import { liveOf } from "./session";
+import { channelPlatform } from "./session/state";
 import { share } from "./share";
 import { setStageCollapsed } from "./ui";
-import { shareMuteTarget, shareVolumeOf, storeShareVolume, voice, voiceActive } from "./voice";
+import { shareMuteTarget, shareVolumeOf, storeShareVolume, voice, voiceActive, voicePlatform } from "./voice";
 
 export type WatchMode = "stage" | "app" | "screen" | "pip" | "kept";
 type Phase = "idle" | "connecting" | "waiting" | "playing";
@@ -23,12 +24,14 @@ type State = {
   height: number;
   kbps: number;
   paused: boolean;
+  error: string | null;
 };
 
-const IDLE: State = { phase: "idle", generation: 0, userId: "", channelId: "", mode: "stage", width: 0, height: 0, kbps: 0, paused: false };
+const IDLE: State = { phase: "idle", generation: 0, userId: "", channelId: "", mode: "stage", width: 0, height: 0, kbps: 0, paused: false, error: null };
 
 export const [watch, setWatch] = createStore<State>({ ...IDLE });
 export const watching = () => watch.phase !== "idle";
+export const clearWatchError = () => setWatch("error", null);
 export const watchingSelf = () => watching() && watch.userId === voice.me?.id;
 export const selfWatchable = () => share.phase === "live" && share.watchable && share.channelId === voice.channelId;
 
@@ -121,7 +124,7 @@ function onWatchEvent(p: Payload) {
       break;
     case "ended":
       void leaveMode(watch.mode);
-      reset();
+      reset(s.message || null);
       break;
   }
 }
@@ -133,14 +136,14 @@ function serial<T>(f: () => Promise<T>): Promise<T> {
   return r;
 }
 
-function reset() {
+function reset(error: string | null = null) {
   clearPipTimer();
   pipOpen = 0;
   pipReady = 0;
   decoder?.close();
   decoder = null;
   early = [];
-  setWatch({ ...IDLE });
+  setWatch({ ...IDLE, error });
 }
 
 function newDecoder() {
@@ -194,9 +197,10 @@ export async function startWatch(channelId: string, userId: string) {
   const ch = frameChannel(dec);
   try {
     const sent = shareVolumeOf(userId);
+    const platform = voice.channelId === channelId ? voicePlatform() : channelPlatform(channelId);
     const generation = await serial(async () => {
       await ensureListener();
-      return api.watchStart(channelId, userId, sent, ch);
+      return api.watchStart(channelId, userId, sent, ch, platform);
     });
     if (decoder !== dec) return;
     setWatch("generation", generation);
@@ -205,8 +209,7 @@ export async function startWatch(channelId: string, userId: string) {
     early = [];
     for (const p of buffered) onWatchEvent(p);
   } catch (e) {
-    console.warn("观看屏幕共享失败", e);
-    if (decoder === dec) reset();
+    if (decoder === dec) reset(errorText(e));
   }
 }
 

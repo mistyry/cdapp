@@ -1,0 +1,334 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{broadcast, mpsc};
+
+use crate::platform::types::{Asset, Channel, ChannelKind};
+
+const MAX_MESSAGE_CACHE: usize = 4096;
+const MAX_UPLOAD_CACHE: usize = 256;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedMessage {
+    pub(crate) area_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) raw_timestamp: String,
+    pub(crate) person: String,
+    pub(crate) is_dm: bool,
+    pub(crate) target_uid: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedPerson {
+    pub(crate) uid: String,
+    pub(crate) pid: String,
+    pub(crate) common_id: String,
+    pub(crate) name: String,
+    pub(crate) avatar: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub(crate) enum OopzVoiceBusEvent {
+    VoiceDisabled {
+        area: String,
+        disable_to: i64,
+    },
+    Kicked {
+        area: String,
+        channel: String,
+    },
+    Moved {
+        area: String,
+        to: String,
+    },
+    PeerState {
+        area: String,
+        channel: String,
+        uid: String,
+        joined: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum GatewaySubCmd {
+    Areas(Vec<String>),
+    VoiceChannels(Vec<String>),
+}
+
+#[derive(Default)]
+struct Inner {
+    areas: Vec<String>,
+    channel_area: HashMap<String, String>,
+    channel_kind: HashMap<String, ChannelKind>,
+    voice_channels: HashMap<String, Vec<String>>,
+    voice_user_channel: HashMap<String, (String, String)>,
+    messages: HashMap<String, CachedMessage>,
+    message_order: VecDeque<String>,
+    dm_targets: HashMap<String, String>,
+    persons: HashMap<String, CachedPerson>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    common_to_uid: HashMap<String, String>,
+    uploads: HashMap<String, Asset>,
+    upload_order: VecDeque<String>,
+    gw_sub: Option<mpsc::UnboundedSender<GatewaySubCmd>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct OopzCache {
+    inner: Arc<Mutex<Inner>>,
+    bus: broadcast::Sender<OopzVoiceBusEvent>,
+}
+
+impl Default for OopzCache {
+    fn default() -> Self {
+        let (bus, _) = broadcast::channel(128);
+        Self {
+            inner: Arc::new(Mutex::new(Inner::default())),
+            bus,
+        }
+    }
+}
+
+impl OopzCache {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            *g = Inner::default();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn subscribe_voice_bus(&self) -> broadcast::Receiver<OopzVoiceBusEvent> {
+        self.bus.subscribe()
+    }
+
+    pub(crate) fn emit_voice_bus(&self, ev: OopzVoiceBusEvent) {
+        let _ = self.bus.send(ev);
+    }
+
+    pub(crate) fn set_gw_sub(&self, tx: Option<mpsc::UnboundedSender<GatewaySubCmd>>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.gw_sub = tx;
+        }
+    }
+
+    pub(crate) fn set_areas(&self, areas: Vec<String>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.areas.clone_from(&areas);
+            if let Some(tx) = &g.gw_sub {
+                let _ = tx.send(GatewaySubCmd::Areas(areas));
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn areas(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|g| g.areas.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn record_channels(&self, area_id: &str, list: &[Channel]) {
+        if let Ok(mut g) = self.inner.lock() {
+            let mut voice_ids = Vec::new();
+            for ch in list {
+                g.channel_area.insert(ch.id.clone(), area_id.to_owned());
+                g.channel_kind.insert(ch.id.clone(), ch.kind);
+                if ch.kind == ChannelKind::Voice {
+                    voice_ids.push(ch.id.clone());
+                    for u in &ch.users {
+                        g.voice_user_channel
+                            .insert(u.id.clone(), (area_id.to_owned(), ch.id.clone()));
+                        if !u.common_id.is_empty() || !u.pid.is_empty() {
+                            let cid = if u.common_id.is_empty() {
+                                u.pid.clone()
+                            } else {
+                                u.common_id.clone()
+                            };
+                            g.common_to_uid.insert(cid.clone(), u.id.clone());
+                            g.persons.insert(
+                                u.id.clone(),
+                                CachedPerson {
+                                    uid: u.id.clone(),
+                                    pid: u.pid.clone(),
+                                    common_id: cid,
+                                    name: if u.nickname.is_empty() {
+                                        u.username.clone()
+                                    } else {
+                                        u.nickname.clone()
+                                    },
+                                    avatar: u.avatar.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            g.voice_channels.insert(area_id.to_owned(), voice_ids);
+            let all_voice: Vec<String> = g.voice_channels.values().flatten().cloned().collect();
+            if let Some(tx) = &g.gw_sub {
+                let _ = tx.send(GatewaySubCmd::VoiceChannels(all_voice));
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn voice_channels(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|g| g.voice_channels.values().flatten().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub(crate) fn area_of_channel(&self, channel_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.channel_area.get(channel_id).cloned())
+    }
+
+    #[must_use]
+    pub(crate) fn is_voice_channel(&self, channel_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.channel_kind.get(channel_id).copied())
+            == Some(ChannelKind::Voice)
+    }
+
+    pub(crate) fn set_voice_member(
+        &self,
+        area_id: &str,
+        channel_id: &str,
+        uid: &str,
+        joined: bool,
+    ) {
+        if let Ok(mut g) = self.inner.lock() {
+            if joined {
+                g.voice_user_channel
+                    .insert(uid.to_owned(), (area_id.to_owned(), channel_id.to_owned()));
+            } else if g
+                .voice_user_channel
+                .get(uid)
+                .is_some_and(|(_, cid)| cid == channel_id)
+            {
+                g.voice_user_channel.remove(uid);
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn voice_location(&self, uid: &str) -> Option<(String, String)> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.voice_user_channel.get(uid).cloned())
+    }
+
+    pub(crate) fn remember_message(&self, msg_id: &str, meta: CachedMessage) {
+        if msg_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            if !g.messages.contains_key(msg_id) {
+                if g.message_order.len() >= MAX_MESSAGE_CACHE
+                    && let Some(old) = g.message_order.pop_front()
+                {
+                    g.messages.remove(&old);
+                }
+                g.message_order.push_back(msg_id.to_owned());
+            }
+            g.messages.insert(msg_id.to_owned(), meta);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn message_meta(&self, msg_id: &str) -> Option<CachedMessage> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.messages.get(msg_id).cloned())
+    }
+
+    pub(crate) fn remember_dm_target(&self, session_id: &str, peer_uid: &str) {
+        if !session_id.is_empty()
+            && !peer_uid.is_empty()
+            && let Ok(mut g) = self.inner.lock()
+        {
+            g.dm_targets
+                .insert(session_id.to_owned(), peer_uid.to_owned());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn dm_target(&self, session_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.dm_targets.get(session_id).cloned())
+    }
+
+    #[must_use]
+    pub(crate) fn owns_dm(&self, session_id: &str) -> bool {
+        self.dm_target(session_id).is_some()
+    }
+
+    pub(crate) fn remember_person(&self, p: CachedPerson) {
+        if p.uid.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            if !p.common_id.is_empty() {
+                g.common_to_uid.insert(p.common_id.clone(), p.uid.clone());
+            }
+            if !p.pid.is_empty() {
+                g.common_to_uid.insert(p.pid.clone(), p.uid.clone());
+            }
+            g.persons.insert(p.uid.clone(), p);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn person(&self, uid: &str) -> Option<CachedPerson> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.persons.get(uid).cloned())
+    }
+
+    #[cfg(windows)]
+    #[must_use]
+    pub(crate) fn uid_for_common(&self, cid: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.common_to_uid.get(cid).cloned())
+    }
+
+    pub(crate) fn remember_upload(&self, asset: Asset) {
+        if asset.url.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            if !g.uploads.contains_key(&asset.url) {
+                if g.upload_order.len() >= MAX_UPLOAD_CACHE
+                    && let Some(old) = g.upload_order.pop_front()
+                {
+                    g.uploads.remove(&old);
+                }
+                g.upload_order.push_back(asset.url.clone());
+            }
+            g.uploads.insert(asset.url.clone(), asset);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn upload_by_url(&self, url: &str) -> Option<Asset> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.uploads.get(url).cloned())
+    }
+}

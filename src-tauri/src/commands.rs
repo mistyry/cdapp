@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 use tokio::sync::watch;
 
 use crate::error::{AppError, AppResult};
@@ -48,6 +48,11 @@ pub struct AppState {
     pub oopz: Option<crate::oopz::auth::OopzSession>,
     pub oopz_device_id: Option<String>,
     pub oopz_gen: u64,
+    pub oopz_cache: crate::oopz::cache::OopzCache,
+    pub oopz_gateway_stop: Option<watch::Sender<bool>>,
+    pub oopz_gateway_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub oopz_gateway_gen: u64,
+    pub active_platform: Option<crate::platform::Platform>,
 }
 
 #[derive(Default)]
@@ -119,11 +124,16 @@ impl VoiceSlot {
 
 impl VoiceSlot {
     #[must_use]
-    pub(crate) fn active_platform(&self) -> crate::platform::Platform {
+    pub(crate) fn current_platform(&self) -> Option<crate::platform::Platform> {
         self.session
             .as_ref()
             .filter(|s| !s.is_finished())
-            .map_or(crate::platform::Platform::default(), |s| s.platform)
+            .map(|s| s.platform)
+    }
+
+    #[must_use]
+    pub(crate) fn active_platform(&self) -> crate::platform::Platform {
+        self.current_platform().unwrap_or_default()
     }
 
     pub fn admit_join(&mut self, request: u64) -> bool {
@@ -179,10 +189,6 @@ pub(crate) fn api_from(state: &Mutex<AppState>) -> AppResult<Api> {
     Api::new(Some(token))
 }
 
-fn api(state: &State<'_, Mutex<AppState>>) -> AppResult<Api> {
-    api_from(state.inner())
-}
-
 pub(crate) fn lock(state: &Mutex<AppState>) -> AppResult<std::sync::MutexGuard<'_, AppState>> {
     state
         .lock()
@@ -197,11 +203,21 @@ fn reset(s: &mut AppState) {
     let oopz = s.oopz.take();
     let oopz_device_id = s.oopz_device_id.take();
     let oopz_gen = s.oopz_gen;
+    let oopz_cache = std::mem::take(&mut s.oopz_cache);
+    let oopz_gateway_stop = s.oopz_gateway_stop.take();
+    let oopz_gateway_wake = s.oopz_gateway_wake.take();
+    let oopz_gateway_gen = s.oopz_gateway_gen;
+    let active_platform = oopz.as_ref().map(|_| crate::platform::Platform::Oopz);
     *s = AppState {
         gateway_gen: s.gateway_gen,
         oopz,
         oopz_device_id,
         oopz_gen,
+        oopz_cache,
+        oopz_gateway_stop,
+        oopz_gateway_wake,
+        oopz_gateway_gen,
+        active_platform,
         ..AppState::default()
     };
 }
@@ -234,15 +250,195 @@ where
     r
 }
 
-async fn with_api<T, F, Fut>(state: &State<'_, Mutex<AppState>>, f: F) -> AppResult<T>
-where
-    F: FnOnce(Api) -> Fut,
-    Fut: Future<Output = AppResult<T>>,
-{
-    with_api_mutex(state.inner(), f).await
+pub(crate) fn stop_oopz_gateway(s: &mut AppState) {
+    if let Some(stop) = s.oopz_gateway_stop.take() {
+        let _ = stop.send(true);
+    }
+    s.oopz_gateway_wake = None;
 }
 
-fn note(state: &Mutex<AppState>, token: &str, f: impl FnOnce(&mut crate::kook::gate::Gate)) {
+pub(crate) fn expire_oopz(state: &Mutex<AppState>, uid: &str, signature: &str) -> bool {
+    let Ok(mut s) = state.lock() else {
+        return false;
+    };
+    let matches = s
+        .oopz
+        .as_ref()
+        .is_some_and(|o| o.cred.uid == uid && o.cred.signature == signature);
+    if uid.is_empty() || signature.is_empty() || !matches {
+        return false;
+    }
+    stop_oopz_gateway(&mut s);
+    s.oopz = None;
+    s.oopz_device_id = None;
+    s.oopz_gen = s.oopz_gen.wrapping_add(1);
+    s.oopz_cache.clear();
+    if s.active_platform == Some(crate::platform::Platform::Oopz) {
+        s.active_platform = s.token.as_ref().map(|_| crate::platform::Platform::Kook);
+    }
+    if let Err(e) = crate::oopz::auth::clear() {
+        log::warn!("清除凭据失败：{e}");
+    }
+    true
+}
+
+pub(crate) fn oopz_api_and_cache(
+    state: &Mutex<AppState>,
+) -> AppResult<(
+    crate::oopz::api::OopzApi,
+    crate::oopz::cache::OopzCache,
+    crate::oopz::auth::OopzCredential,
+)> {
+    let s = lock(state)?;
+    let cred = s.oopz.as_ref().ok_or(AppError::NotLoggedIn)?.cred.clone();
+    let cache = s.oopz_cache.clone();
+    drop(s);
+    let api = crate::oopz::api::OopzApi::with_auth(
+        &cred.api_host,
+        cred.uid.clone(),
+        cred.signature.clone(),
+        cred.device_id.clone(),
+    )?;
+    Ok((api, cache, cred))
+}
+
+pub(crate) async fn with_oopz<T, F, Fut>(state: &Mutex<AppState>, f: F) -> AppResult<T>
+where
+    F: FnOnce(
+        crate::oopz::api::OopzApi,
+        crate::oopz::cache::OopzCache,
+        crate::oopz::auth::OopzCredential,
+    ) -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    let (api, cache, cred) = oopz_api_and_cache(state)?;
+    let r = f(api, cache, cred.clone()).await;
+    if matches!(r, Err(AppError::Unauthorized(_))) {
+        expire_oopz(state, &cred.uid, &cred.signature);
+    }
+    r
+}
+
+pub(crate) async fn with_oopz_api<T, F, Fut>(state: &Mutex<AppState>, f: F) -> AppResult<T>
+where
+    F: FnOnce(crate::oopz::api::OopzApi) -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    with_oopz(state, move |api, _, _| f(api)).await
+}
+
+fn select_logged_in(
+    s: &AppState,
+    explicit: Option<crate::platform::Platform>,
+    hint: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    if let Some(p) = explicit {
+        return Ok(p);
+    }
+    match (s.token.is_some(), s.oopz.is_some()) {
+        (true, false) => Ok(crate::platform::Platform::Kook),
+        (false, true) => Ok(crate::platform::Platform::Oopz),
+        (false, false) => Err(AppError::NotLoggedIn),
+        (true, true) => Ok(hint
+            .or(s.active_platform)
+            .unwrap_or(crate::platform::Platform::Kook)),
+    }
+}
+
+pub(crate) fn resolve_platform(
+    state: &Mutex<AppState>,
+    explicit: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    let s = lock(state)?;
+    select_logged_in(&s, explicit, None)
+}
+
+pub(crate) fn resolve_platform_for_guild(
+    state: &Mutex<AppState>,
+    guild_id: &str,
+    explicit: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    let s = lock(state)?;
+    let is_oopz_guild = !guild_id.is_empty()
+        && (s.oopz_cache.areas().iter().any(|a| a == guild_id)
+            || (guild_id.bytes().all(|b| b.is_ascii_alphanumeric())
+                && !guild_id.bytes().all(|b| b.is_ascii_digit())));
+    let hint = is_oopz_guild.then_some(crate::platform::Platform::Oopz);
+    select_logged_in(&s, explicit, hint)
+}
+
+pub(crate) fn resolve_platform_for_channel(
+    state: &Mutex<AppState>,
+    channel_id: &str,
+    explicit: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    let s = lock(state)?;
+    let hint = if !channel_id.is_empty() && s.oopz_cache.area_of_channel(channel_id).is_some() {
+        Some(crate::platform::Platform::Oopz)
+    } else if !channel_id.is_empty() && s.gate.guild_of(channel_id).is_some() {
+        Some(crate::platform::Platform::Kook)
+    } else if !channel_id.is_empty()
+        && channel_id.bytes().all(|b| b.is_ascii_alphanumeric())
+        && !channel_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        Some(crate::platform::Platform::Oopz)
+    } else {
+        None
+    };
+    select_logged_in(&s, explicit, hint)
+}
+
+pub(crate) fn resolve_platform_for_message(
+    state: &Mutex<AppState>,
+    msg_id: &str,
+    ctx: &crate::platform::MessageContext,
+    explicit: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    let s = lock(state)?;
+    let hint = if s.oopz_cache.message_meta(msg_id).is_some()
+        || ctx.raw_timestamp.is_some()
+        || ctx
+            .channel_id
+            .as_deref()
+            .is_some_and(|c| s.oopz_cache.area_of_channel(c).is_some())
+        || ctx
+            .guild_id
+            .as_deref()
+            .is_some_and(|g| s.oopz_cache.areas().iter().any(|a| a == g))
+    {
+        Some(crate::platform::Platform::Oopz)
+    } else {
+        None
+    };
+    select_logged_in(&s, explicit, hint)
+}
+
+pub(crate) fn resolve_platform_for_dm(
+    state: &Mutex<AppState>,
+    chat_code: Option<&str>,
+    msg_id: Option<&str>,
+    user_id: Option<&str>,
+    explicit: Option<crate::platform::Platform>,
+) -> AppResult<crate::platform::Platform> {
+    let s = lock(state)?;
+    let hint = if chat_code.is_some_and(|c| s.oopz_cache.owns_dm(c))
+        || msg_id.is_some_and(|m| s.oopz_cache.message_meta(m).is_some_and(|x| x.is_dm))
+        || user_id.is_some_and(|u| s.oopz_cache.person(u).is_some())
+        || chat_code.is_some_and(|c| {
+            c.bytes().all(|b| b.is_ascii_alphanumeric()) && !c.bytes().all(|b| b.is_ascii_digit())
+        }) {
+        Some(crate::platform::Platform::Oopz)
+    } else {
+        None
+    };
+    select_logged_in(&s, explicit, hint)
+}
+
+pub(crate) fn note(
+    state: &Mutex<AppState>,
+    token: &str,
+    f: impl FnOnce(&mut crate::kook::gate::Gate),
+) {
     if let Ok(mut s) = state.lock()
         && !token.is_empty()
         && s.token.as_deref() == Some(token)
@@ -255,12 +451,56 @@ pub(crate) fn token_of(state: &Mutex<AppState>) -> AppResult<String> {
     lock(state)?.token.clone().ok_or(AppError::NotLoggedIn)
 }
 
-fn check(
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum GatewayStatus {
+    Ready {
+        platform: crate::platform::Platform,
+        kind: crate::platform::ReadyKind,
+    },
+    Disconnected {
+        platform: crate::platform::Platform,
+        reason: String,
+        retry_in_ms: u64,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SessionExpired {
+    pub platform: crate::platform::Platform,
+    pub message: String,
+}
+
+pub(crate) fn emit_session_expired(
+    app: &AppHandle,
+    platform: crate::platform::Platform,
+    message: String,
+) -> tauri::Result<()> {
+    use tauri::Emitter;
+    app.emit("session://expired", SessionExpired { platform, message })
+}
+
+pub(crate) fn check(
     state: &Mutex<AppState>,
     channel_id: &str,
     need: crate::kook::gate::Need,
 ) -> AppResult<()> {
     lock(state)?.gate.check(channel_id, need)
+}
+
+fn wake_voice_slot(slot: &VoiceSlot, platform: crate::platform::Platform) {
+    if let Some(s) = slot.session.as_ref()
+        && s.platform == platform
+    {
+        s.control().wake();
+    }
+}
+
+pub(crate) fn wake_voice(app: &AppHandle, platform: crate::platform::Platform) {
+    use tauri::Manager;
+    if let Ok(slot) = app.state::<VoiceState>().0.try_lock() {
+        wake_voice_slot(&slot, platform);
+    }
 }
 
 async fn ensure_basis(state: &Mutex<AppState>, api: &Api, channel_id: &str) -> AppResult<()> {
@@ -302,13 +542,18 @@ pub(crate) async fn check_loaded(
     check(state, channel_id, need)
 }
 
-fn stop_voice(app: &AppHandle) {
+pub(crate) fn stop_voice_for(app: &AppHandle, platform: Option<crate::platform::Platform>) {
     use tauri::Manager;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let old = {
             let state = app.state::<VoiceState>();
             let mut slot = state.0.lock().await;
+            let matched =
+                platform.is_none_or(|p| slot.session.as_ref().is_some_and(|s| s.platform == p));
+            if !matched {
+                return;
+            }
             slot.talk.set(false);
             slot.stop_test();
             slot.session.take()
@@ -340,7 +585,11 @@ pub(crate) async fn stop_share(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppState, VoiceSlot, reset};
+    use super::{
+        AppError, AppState, Mutex, VoiceSlot, reset, resolve_platform,
+        resolve_platform_for_channel, resolve_platform_for_dm, resolve_platform_for_guild,
+        resolve_platform_for_message,
+    };
 
     #[test]
     fn push_to_talk_starts_with_closed_gate_and_round_trips() {
@@ -459,5 +708,172 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(slot.active_platform(), crate::platform::Platform::Kook);
+    }
+
+    #[test]
+    fn resolve_platform_routes_single_and_dual_accounts_by_context() {
+        use crate::oopz::auth::{OopzCredential, OopzSession};
+        use crate::oopz::cache::CachedMessage;
+        use crate::platform::{MessageContext, Platform};
+
+        let s = Mutex::new(AppState::default());
+        assert!(matches!(
+            resolve_platform(&s, None),
+            Err(AppError::NotLoggedIn)
+        ));
+
+        {
+            let mut g = s.lock().unwrap();
+            g.oopz = Some(OopzSession {
+                cred: OopzCredential {
+                    uid: "u1".into(),
+                    signature: "sig".into(),
+                    device_id: "dev".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        assert_eq!(resolve_platform(&s, None).unwrap(), Platform::Oopz);
+
+        {
+            let mut g = s.lock().unwrap();
+            g.token = Some("t1".into());
+            g.active_platform = Some(Platform::Kook);
+            g.oopz_cache.set_areas(vec!["01AREA".into()]);
+            g.oopz_cache.record_channels(
+                "01AREA",
+                &[crate::platform::Channel {
+                    id: "01CHAN".into(),
+                    name: "text".into(),
+                    kind: crate::platform::ChannelKind::Text,
+                    raw_type: 1,
+                    parent_id: None,
+                    level: 0,
+                    limit: 0,
+                    overwrites: Vec::new(),
+                    user_overwrites: Vec::new(),
+                    has_password: false,
+                    permission_sync: false,
+                    users: Vec::new(),
+                    preview: String::new(),
+                    secret: false,
+                    home: false,
+                    temp: false,
+                    raw_kind: String::new(),
+                }],
+            );
+            g.oopz_cache.remember_message(
+                "m1",
+                CachedMessage {
+                    area_id: "01AREA".into(),
+                    channel_id: "01CHAN".into(),
+                    raw_timestamp: "1700000000000000".into(),
+                    person: "u1".into(),
+                    is_dm: false,
+                    target_uid: String::new(),
+                },
+            );
+            g.oopz_cache.remember_dm_target("dm01", "peer1");
+        }
+        assert_eq!(resolve_platform(&s, None).unwrap(), Platform::Kook);
+        assert_eq!(
+            resolve_platform(&s, Some(Platform::Oopz)).unwrap(),
+            Platform::Oopz
+        );
+        assert_eq!(
+            resolve_platform_for_guild(&s, "01AREA", None).unwrap(),
+            Platform::Oopz
+        );
+        assert_eq!(
+            resolve_platform_for_guild(&s, "123456", None).unwrap(),
+            Platform::Kook
+        );
+        assert_eq!(
+            resolve_platform_for_channel(&s, "01CHAN", None).unwrap(),
+            Platform::Oopz
+        );
+        assert_eq!(
+            resolve_platform_for_message(&s, "m1", &MessageContext::default(), None).unwrap(),
+            Platform::Oopz
+        );
+        assert_eq!(
+            resolve_platform_for_dm(&s, Some("dm01"), None, None, None).unwrap(),
+            Platform::Oopz
+        );
+    }
+
+    #[test]
+    fn gateway_status_and_session_expired_serialize_platform() {
+        let ready = serde_json::to_value(super::GatewayStatus::Ready {
+            platform: crate::platform::Platform::Oopz,
+            kind: crate::platform::ReadyKind::New,
+        })
+        .unwrap();
+        assert_eq!(ready["state"], "ready");
+        assert_eq!(ready["platform"], "oopz");
+        assert_eq!(ready["kind"], "new");
+
+        let disc = serde_json::to_value(super::GatewayStatus::Disconnected {
+            platform: crate::platform::Platform::Kook,
+            reason: "lost".into(),
+            retry_in_ms: 1000,
+        })
+        .unwrap();
+        assert_eq!(disc["state"], "disconnected");
+        assert_eq!(disc["platform"], "kook");
+        assert_eq!(disc["retry_in_ms"], 1000);
+
+        let exp = serde_json::to_value(super::SessionExpired {
+            platform: crate::platform::Platform::Oopz,
+            message: "expired".into(),
+        })
+        .unwrap();
+        assert_eq!(exp["platform"], "oopz");
+        assert_eq!(exp["message"], "expired");
+    }
+
+    #[tokio::test]
+    async fn wake_voice_slot_only_wakes_matching_platform() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let session = crate::voice::VoiceSession::spawn(
+            crate::platform::Platform::Kook,
+            "c1".into(),
+            1,
+            std::sync::Arc::new(|_| {}),
+            crate::voice::MicPrefs::default(),
+            move |mut ctl, _sink, _prefs| async move {
+                let mut done_rx = done_rx;
+                loop {
+                    tokio::select! {
+                        _ = &mut done_rx => break,
+                        item = ctl.recv() => {
+                            let Some(item) = item else { break };
+                            let _ = tx.send(item);
+                        }
+                    }
+                }
+            },
+        );
+        let slot = VoiceSlot {
+            session: Some(session),
+            ..VoiceSlot::default()
+        };
+
+        super::wake_voice_slot(&slot, crate::platform::Platform::Oopz);
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err());
+
+        super::wake_voice_slot(&slot, crate::platform::Platform::Kook);
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(msg, crate::voice::Ctl::Wake));
+
+        let _ = done_tx.send(());
+        if let Some(s) = slot.session {
+            s.leave().await;
+        }
     }
 }

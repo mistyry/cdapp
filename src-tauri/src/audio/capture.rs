@@ -288,19 +288,18 @@ impl Capture {
     }
 
     pub async fn stop(self) -> u64 {
+        let epoch = self.epoch;
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.wake.send(());
         if tokio::time::timeout(Duration::from_secs(2), self.released)
             .await
             .is_err()
         {
-            log::warn!("采集线程未在时限内退出");
+            log::warn!("采集线程未在时限内退出 epoch={epoch}");
         }
         self.sender.abort();
         let dropped = self.frames.queue.lock().map_or(0, |q| q.dropped());
-        if dropped > 0 {
-            log::info!("采集队列已满，丢弃了 {dropped} 帧");
-        }
+        log::info!("麦克风采集已停止 epoch={epoch} dropped={dropped}");
         dropped
     }
 }
@@ -596,22 +595,40 @@ enum Next {
 
 fn classify(sig: Signal) -> Option<Next> {
     match sig {
+        #[cfg(target_os = "macos")]
         Signal::Silent => Some(Next::Fail(
             MicStatus::Denied,
             "麦克风没有输入。请在系统设置中允许 cdapp 使用麦克风".into(),
         )),
-        Signal::Error(e) => match e.kind() {
-            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => Some(Next::Lost(e)),
-            ErrorKind::DeviceChanged | ErrorKind::Xrun => None,
-            ErrorKind::PermissionDenied => Some(Next::Fail(
-                MicStatus::Denied,
-                format!("麦克风权限被拒绝：{e}"),
-            )),
-            _ => {
-                log::warn!("麦克风流错误：{e}");
-                None
+        #[cfg(not(target_os = "macos"))]
+        Signal::Silent => {
+            log::warn!("麦克风连续 1.5s 采样全零，继续保持采集");
+            None
+        }
+        Signal::Error(e) => {
+            let kind = e.kind();
+            match kind {
+                ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
+                    log::warn!("麦克风流断开 kind={kind:?} error={e}");
+                    Some(Next::Lost(e))
+                }
+                ErrorKind::DeviceChanged | ErrorKind::Xrun => {
+                    log::debug!("麦克风流事件 kind={kind:?} error={e}");
+                    None
+                }
+                ErrorKind::PermissionDenied => {
+                    log::warn!("麦克风流权限被拒绝 kind={kind:?} error={e}");
+                    Some(Next::Fail(
+                        MicStatus::Denied,
+                        format!("麦克风权限被拒绝：{e}"),
+                    ))
+                }
+                _ => {
+                    log::warn!("麦克风流错误 kind={kind:?} error={e}");
+                    None
+                }
             }
-        },
+        }
     }
 }
 
@@ -701,6 +718,13 @@ fn open(
         f => return Err((MicStatus::Error, format!("不支持的样本格式 {f:?}"))),
     }
     .map_err(fail)?;
+    log::info!(
+        "打开麦克风设备 device={} sample_rate={} channels={} sample_format={:?}",
+        device_name(device),
+        config.sample_rate,
+        config.channels,
+        cfg.sample_format()
+    );
     stream.play().map_err(fail)?;
     Ok(stream)
 }
@@ -716,7 +740,8 @@ fn run_device(
     epoch: u64,
     events: &mpsc::UnboundedSender<CaptureEvent>,
 ) {
-    let failed = |status, message| {
+    let failed = |status, message: String| {
+        log::warn!("麦克风采集失败 epoch={epoch} status={status:?} message={message}");
         let _ = events.send(CaptureEvent::Failed {
             epoch,
             status,
@@ -730,8 +755,10 @@ fn run_device(
         let (sig_tx, sig_rx) = std::sync::mpsc::channel();
         let device = match find_device(target.as_deref()) {
             Ok((d, fell_back)) => {
+                let resolved = device_name(&d);
+                log::info!("麦克风设备选定 epoch={epoch} device={resolved} fell_back={fell_back}");
                 if fell_back {
-                    log::warn!("所选麦克风不可用，改用系统默认设备 {}", device_name(&d));
+                    log::warn!("所选麦克风不可用，改用系统默认设备 {resolved}");
                     target = None;
                 }
                 d
@@ -742,9 +769,11 @@ fn run_device(
             Ok(s) => s,
             Err((status, message)) => return failed(status, message),
         };
+        let started_device = device_name(&device);
+        log::info!("麦克风采集已启动 epoch={epoch} device={started_device}");
         let _ = events.send(CaptureEvent::Started {
             epoch,
-            device: device_name(&device),
+            device: started_device,
         });
         if restored {
             log::info!("所选麦克风已恢复，切回该设备");
@@ -853,6 +882,15 @@ mod tests {
             dec.decode(&out[..len], &mut back, false).unwrap(),
             FRAME_SAMPLES
         );
+    }
+
+    #[test]
+    fn classify_silence_depends_on_platform() {
+        let next = classify(Signal::Silent);
+        #[cfg(target_os = "macos")]
+        assert!(matches!(next, Some(Next::Fail(MicStatus::Denied, _))));
+        #[cfg(not(target_os = "macos"))]
+        assert!(next.is_none());
     }
 
     #[test]

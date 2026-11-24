@@ -63,7 +63,11 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
     window.removeEventListener("resize", onResize);
   });
 
-  const recentSec = createMemo<Section | null>(() => (emoji.recent.length ? { key: "recent", title: "最近使用", items: [...emoji.recent] } : null));
+  const isOopz = () => p.purpose.platform === "oopz";
+  const recentSec = createMemo<Section | null>(() => {
+    const items = isOopz() ? emoji.recent.filter((x) => x.kind === "unicode") : [...emoji.recent];
+    return items.length ? { key: "recent", title: "最近使用", items } : null;
+  });
   const personalSec = createMemo<Section>(() =>
     ({ key: "personal", title: "个人表情", items: emoji.personal.map((x): Pick => ({ kind: "custom", ...x, guildId: "" })) }));
   const guildSecs = createMemo<Section[]>(() => shownGuilds(p.purpose.guildId)
@@ -78,14 +82,17 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
   };
   const groupLocked = (sec: Section) => sec.items.length > 0 && sec.items.every((x) => unavailable(x, p.purpose));
   type Tab = { key: string; title: string; guild?: { name: string; icon?: string }; locked?: boolean };
-  const tabs = createMemo<Tab[]>(() => [
-    { key: "recent", title: "最近" },
-    { key: "personal", title: "个人表情", locked: groupLocked(personalSec()) },
-    ...guildSecs().map((g) => {
-      const guild = guildOf(g.key.slice(2), g.title, g.icon);
-      return { key: g.key, title: guild.name, guild, locked: groupLocked(g) };
-    }),
-  ]);
+  const tabs = createMemo<Tab[]>(() => {
+    if (isOopz() || !session.me) return [{ key: "recent", title: "最近" }];
+    return [
+      { key: "recent", title: "最近" },
+      { key: "personal", title: "个人表情", locked: groupLocked(personalSec()) },
+      ...guildSecs().map((g) => {
+        const guild = guildOf(g.key.slice(2), g.title, g.icon);
+        return { key: g.key, title: guild.name, guild, locked: groupLocked(g) };
+      }),
+    ];
+  });
   const [tab, setTab] = createSignal("recent");
   const current = () => (tabs().some((t) => t.key === tab()) ? tab() : "recent");
   const sections = createMemo<Section[]>(() => {
@@ -99,7 +106,7 @@ export default function EmojiPicker(p: { purpose: Purpose; onPick: (x: Pick) => 
     setActive(0);
     body.scrollTop = 0;
   };
-  const results = createMemo(() => (query().trim() ? search(emoji.unicode, allCustom(), query()) : null));
+  const results = createMemo(() => (query().trim() ? search(emoji.unicode, isOopz() || !session.me ? [] : allCustom(), query()) : null));
   const flat = createMemo(() => results() ?? sections().flatMap((s) => s.items));
 
   const why = (x: Pick) => unavailable(x, p.purpose);

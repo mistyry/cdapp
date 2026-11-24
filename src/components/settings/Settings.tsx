@@ -2,7 +2,7 @@ import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js"
 import { CircleDot, HardDrive, Headphones, Keyboard, LogOut, Mic, Palette, User, X } from "lucide-solid";
 import { logoutAll, logoutKook, logoutOopz, openPlatformLogin, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
-import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive } from "../../stores/voice";
+import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive, voicePlatform } from "../../stores/voice";
 import Avatar from "../common/Avatar";
 import Modal from "../common/Modal";
 import { effects, setEffectVolume } from "../../stores/effects";
@@ -323,7 +323,7 @@ function VoiceSettings() {
         <Row label="降噪" for="st-denoise">
           <Switch id="st-denoise" label="降噪" checked={denoise()} onChange={(v) => void setDenoise(v)} />
         </Row>
-        <Row label="降噪模型" for="st-denoise-mode" desc={denoise() && denoiseMode() === "kook" && (kookFallback() || !session.me) ? "正在使用 RNNoise" : undefined}>
+        <Row label="降噪模型" for="st-denoise-mode" desc={denoise() && denoiseMode() === "kook" && (kookFallback() || !session.me || (voiceActive() && voicePlatform() === "oopz")) ? "正在使用 RNNoise" : undefined}>
           <Select id="st-denoise-mode" label="降噪模型" value={denoiseMode()} onChange={(v) => void applyDenoise(denoise(), v as DenoiseMode)}>
             <For each={DENOISE_MODES}>{(m) => <option value={m.id}>{m.name}</option>}</For>
           </Select>

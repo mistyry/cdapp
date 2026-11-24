@@ -1,10 +1,11 @@
 import { For, type JSX, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { setUi } from "../../stores/ui";
+import { session } from "../../stores/session";
 import { wheelAdjust } from "../../lib/wheelStep";
 import {
   DENOISE_MODES, clampVolume, defaultName, denoise, denoiseMode, deviceOptions, inputMode, inputs, kookFallback, loadInputs, loadOutputs, output, outputs, setDenoiseMode,
-  selectInput, selectOutput, setInputMode, shownSelection, setMasterVolume, setMicGain, type InputMode,
+  selectInput, selectOutput, setInputMode, shownSelection, setMasterVolume, setMicGain, voiceActive, voicePlatform, type InputMode,
 } from "../../stores/voice";
 
 export const INPUT_MODES: { id: InputMode; name: string }[] = [
@@ -223,7 +224,7 @@ export function DenoiseMenu(p: { x: number; onClose: (refocus: boolean) => void 
           )}
         </For>
       </div>
-      <Show when={denoise() && kookFallback() && denoiseMode() === "kook"}>
+      <Show when={denoise() && denoiseMode() === "kook" && (kookFallback() || !session.me || (voiceActive() && voicePlatform() === "oopz"))}>
         <div class="audio-note" role="status">正在使用 RNNoise</div>
       </Show>
       <div class="audio-line" />

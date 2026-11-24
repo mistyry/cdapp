@@ -5,6 +5,7 @@ const calls: Call[] = [];
 let stored: Record<string, unknown> = {};
 let pipFails = false;
 let holdStart: ((g: number) => void) | null = null;
+let watchStartError: unknown = null;
 let stopGate: Promise<void> | null = null;
 let fullscreenGate: Promise<void> | null = null;
 let pipCloseGate: Promise<void> | null = null;
@@ -15,7 +16,14 @@ mock.module("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args: any) => {
     calls.push({ cmd, args });
     if (cmd === "account_state") return Promise.resolve(stored);
-    if (cmd === "watch_start") return holdStart ? new Promise((r) => (holdStart = r)) : Promise.resolve(7);
+    if (cmd === "watch_start") {
+      if (watchStartError !== null) {
+        const err = watchStartError;
+        watchStartError = null;
+        return Promise.reject(err);
+      }
+      return holdStart ? new Promise((r) => (holdStart = r)) : Promise.resolve(7);
+    }
     if (cmd === "watch_stop" && stopGate) return stopGate.then(() => null);
     if (cmd === "watch_pip_close" && pipCloseGate) return pipCloseGate.then(() => null);
     if (cmd === "watch_pip_open" && pipFails) return Promise.reject(new Error("pip"));
@@ -44,6 +52,7 @@ mock.module("../../lib/screenDecoder", () => ({
 mock.module("../session", () => ({ liveOf: () => ({}) }));
 
 const { loadPeerVolumes, resetVoice, setVoice, storeShareVolume } = await import("../voice");
+const { setOopzUnauthorizedHandler, setUnauthorizedHandler } = await import("../../lib/api");
 const { forgetAccountCache } = await import("../../lib/accountState");
 const { setShareVolume, startWatch, setWatchMode, sourceGone, stopWatch, refreshWatch, refreshBusy, PIP_READY_TIMEOUT, watch, watchingSelf, selfWatchable, attachCanvas, detachCanvas, watchFromList } = await import("../watch");
 const { setUi, ui, loadStageCollapsed, setStageCollapsed, resetUi } = await import("../ui");
@@ -56,6 +65,7 @@ beforeEach(async () => {
   stored = {};
   pipFails = false;
   holdStart = null;
+  watchStartError = null;
   stopGate = null;
   fullscreenGate = null;
   pipCloseGate = null;
@@ -545,4 +555,21 @@ test("stage 折叠状态按账号保存、登出复位、损坏值默认展开",
     { user: "me2", key: "stageCollapsed", value: false },
   ]);
   resetUi();
+});
+
+test("OOPZ 语音频道 startWatch 透传平台并把 401 路由到 OOPZ 处理回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  setVoice({ channelId: "ov1", platform: "oopz", phase: "connected" });
+  watchStartError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 观看 401" });
+  await startWatch("ov1", "ou2");
+
+  expect(calls.find((c) => c.cmd === "watch_start")?.args.platform).toBe("oopz");
+  expect(oopzHits).toEqual(["OOPZ 观看 401"]);
+  expect(kookHits).toEqual([]);
+  expect(watch.phase).toBe("idle");
+  expect(watch.error).toBe("OOPZ 观看 401");
 });

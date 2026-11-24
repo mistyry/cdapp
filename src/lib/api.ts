@@ -2,6 +2,7 @@ import { invoke as rawInvoke, type Channel, type InvokeArgs, type InvokeOptions 
 import type { GuildAccess, Overwrite, UserOverwrite } from "./perms";
 
 export type Raw = Record<string, any>;
+export type Platform = "kook" | "oopz";
 export type QrStatus =
   | { status: "waiting" | "scanned" | "unknown" }
   | { status: "confirmed"; me?: Raw };
@@ -17,12 +18,46 @@ export const setUnauthorizedHandler = (f: (message: string, gen: number) => void
   generation = gen;
 };
 
+let onOopzUnauthorized: (message: string, gen: number) => void = () => {};
+let oopzGeneration: () => number = () => 0;
+export const setOopzUnauthorizedHandler = (f: (message: string, gen: number) => void, gen: () => number) => {
+  onOopzUnauthorized = f;
+  oopzGeneration = gen;
+};
+
 async function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
   const gen = generation();
   try {
     return await rawInvoke<T>(cmd, args, options);
   } catch (e) {
     if (errorKind(e) === "unauthorized") onUnauthorized(errorText(e), gen);
+    throw e;
+  }
+}
+
+function withOptional(base: Record<string, unknown>, extra?: Record<string, unknown>): InvokeArgs {
+  if (!extra) return base;
+  const out: Record<string, unknown> = { ...base };
+  let changed = false;
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined) {
+      out[k] = v;
+      changed = true;
+    }
+  }
+  return changed ? out : base;
+}
+
+async function invokePlatform<T>(platform: Platform | undefined, cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  if (!platform || platform === "kook") {
+    const payload = platform ? { ...args, platform } : args;
+    return invoke<T>(cmd, payload, options);
+  }
+  const gen = oopzGeneration();
+  try {
+    return await rawInvoke<T>(cmd, { ...args, platform }, options);
+  } catch (e) {
+    if (errorKind(e) === "unauthorized") onOopzUnauthorized(errorText(e), gen);
     throw e;
   }
 }
@@ -35,18 +70,22 @@ export type AudioPrefs = { input: string | null; output: string | null; gain: nu
 export type DenoiseMode = "kook" | "rnnoise";
 
 export type ChannelDto = {
-  id: string; name: string; kind: "category" | "text" | "voice" | "radio" | "unknown"; rawType: number;
+  id: string; name: string; kind: "category" | "text" | "voice" | "article" | "radio" | "unknown"; rawType: number;
   parentId: string | null; level: number; limit: number;
   overwrites?: Overwrite[]; userOverwrites?: UserOverwrite[];
   hasPassword?: boolean; permissionSync?: boolean;
   users?: VoiceUserDto[]; preview?: string;
+  secret?: boolean; home?: boolean; temp?: boolean; rawKind?: string;
 };
-export type VoiceUserDto = { id: string; username: string; nickname: string; identifyNum: string; avatar: string; live: LiveInfo | null };
+export type VoiceUserDto = {
+  id: string; username: string; nickname: string; identifyNum: string; avatar: string;
+  live: LiveInfo | null; pid?: string; commonId?: string;
+};
 export type LiveInfo = { resolution: number; frameRate: number; startTime: number; audienceCount: number; audienceLimit: number };
 
 export type MemberDto = {
   id: string; username: string; nickname: string; identifyNum: string; avatar: string;
-  online: boolean; bot: boolean; roles: number[]; color: number;
+  online: boolean; bot: boolean; roles: number[]; color: number; pid?: string; commonId?: string;
 };
 export type MemberPageDto = { items: MemberDto[]; page: number; pageTotal: number; total: number; online: number; offline: number };
 
@@ -57,17 +96,30 @@ export type UnreadDto = { guildId: string; channelId: string; unread: boolean; m
 export type MessageLocation = { id: string; channelId: string; createAt: number };
 
 export type DmUserDto = { id: string; username: string; nickname: string; identifyNum: string; avatar: string; online: boolean; bot: boolean; system: boolean };
-export type DmChatDto = { code: string; target: DmUserDto; preview: string; latestAt: number; readAt: number; unread: number };
+export type DmChatDto = { code: string; target: DmUserDto; preview: string; latestAt: number; readAt: number; unread: number; platform?: Platform };
 export type DmPageDto = { items: DmChatDto[]; page: number; pageTotal: number; total: number };
 
-export type DmSentDto = { id: string; code: string; createAt: number };
+export type DmSentDto = { id: string; code: string; createAt: number; rawTimestamp?: string };
 
 export type EmojiItemDto = { id: string; name: string; animated: boolean };
 export type EmojiSetDto = { guilds: Array<{ guildId: string; name: string; icon: string; items: EmojiItemDto[] }>; personal: EmojiItemDto[]; personalFailed: boolean; joined: string[] | null };
 
 export const MsgType = { TEXT: 1, IMAGE: 2, FILE: 4, KMARKDOWN: 9 } as const;
 
-export type AssetDto = { url: string };
+export type AssetDto = {
+  url: string; width?: number; height?: number; fileKey?: string; fileSize?: number;
+  hash?: string; displayName?: string; animated?: boolean; attachmentType?: string;
+};
+export type MessageCtx = {
+  platform?: Platform; guildId?: string; channelId?: string;
+  rawTimestamp?: string; anchorId?: string; targetId?: string;
+};
+export type ShareTelemetry = {
+  pushing: boolean; watching: boolean; voiceActive: boolean; voiceUid: number;
+  voiceRttMs: number; voiceTxKbps: number; voiceRxKbps: number;
+  voiceTxLoss: number; voiceRxLoss: number; voicePcmInFrames: number; voicePcmOutFrames: number;
+  pushKbps: number; pushFps: number; watchKbps: number;
+};
 export type UploadProgress = { id: string; sent: number; total: number };
 export const UPLOAD_LIMIT = 5 * 1024 * 1024;
 
@@ -123,21 +175,23 @@ export const api = {
   oopzLoginSms: (phone: string, countryCode: string, code: string) => rawInvoke<OopzProfile>("oopz_login_sms", { phone, countryCode, code }),
   oopzLoginPassword: (phone: string, countryCode: string, password: string) => rawInvoke<OopzProfile>("oopz_login_password", { phone, countryCode, password }),
   oopzLogout: () => rawInvoke<void>("oopz_logout"),
+  setActivePlatform: (platform: Platform) => rawInvoke<void>("set_active_platform", { platform }),
   sayings: () => invoke<Saying[]>("sayings"),
   soundSync: (progress: Channel<{ done: number; total: number }>) =>
     invoke<{ total: number; downloaded: number; failed: number }>("sound_sync", { progress }),
   denoiseSync: () => invoke<void>("denoise_sync"),
-  shareSdkSync: () => invoke<ShareSdk>("share_sdk_sync"),
+  shareSdkSync: (platform?: Platform) => invokePlatform<ShareSdk>(platform, "share_sdk_sync"),
+  shareTelemetry: () => invoke<ShareTelemetry>("share_telemetry"),
   sharePreviewOpen: () => invoke<void>("share_preview_open"),
   sharePreviewClose: () => invoke<void>("share_preview_close"),
   shareSources: () => invoke<ShareSource[]>("share_sources"),
   shareThumbnail: (kind: ShareSource["kind"], id: string) => invoke<string | null>("share_thumbnail", { kind, id }),
-  shareStart: (params: ShareStart) => invoke<number>("share_start", { params }),
+  shareStart: (params: ShareStart, platform?: Platform) => invokePlatform<number>(platform, "share_start", { params }),
   shareStop: () => invoke<void>("share_stop"),
   shareUpdate: (generation: number, resolution: number, frameRate: number) =>
     invoke<void>("share_update", { generation, resolution, frameRate }),
-  watchStart: (channelId: string, liver: string, volume: number, frames: Channel<ArrayBuffer>) =>
-    invoke<number>("watch_start", { channelId, liver, volume, frames }),
+  watchStart: (channelId: string, liver: string, volume: number, frames: Channel<ArrayBuffer>, platform?: Platform) =>
+    invokePlatform<number>(platform, "watch_start", { channelId, liver, volume, frames }),
   watchStop: () => invoke<void>("watch_stop"),
   watchKeyFrame: (generation: number) => invoke<void>("watch_key_frame", { generation }),
   watchVolume: (generation: number, percent: number) => invoke<void>("watch_volume", { generation, percent }),
@@ -151,47 +205,111 @@ export const api = {
   loginQrPoll: (content: string) => invoke<QrStatus>("login_qr_poll", { content }),
   loginQrCancel: (content: string) => invoke<void>("login_qr_cancel", { content }),
   logout: () => invoke<void>("logout"),
-  me: () => invoke<Raw>("me"),
-  guilds: () => invoke<Raw[]>("guilds"),
-  guildFolders: () => invoke<unknown>("guild_folders"),
-  channels: (guildId: string) => invoke<ChannelDto[]>("channels", { guildId }),
-  activateGuild: (guildId: string) => invoke<Raw>("activate_guild", { guildId }),
-  guildAccess: (guildId: string) => invoke<GuildAccess>("guild_access", { guildId }),
-  channelGuild: (channelId: string) => invoke<string>("channel_guild", { channelId }),
-  emojis: () => invoke<EmojiSetDto>("emojis"),
-  members: (guildId: string, channelId: string | undefined, page: number) => invoke<MemberPageDto>("members", { guildId, channelId, page }),
-  subscribeMembers: (channelId: string, start: number, end: number) => invoke<void>("subscribe_members", { channelId, start, end }),
-  messages: (channelId: string, before?: string) => invoke<HistoryPage>("messages", { channelId, before }),
-  messagesAfter: (channelId: string, after: string) => invoke<HistoryPage>("messages_after", { channelId, after }),
-  locateMessage: (msgId: string) => invoke<MessageLocation | null>("locate_message", { msgId }),
-  sendMessage: (channelId: string, kind: number, content: string, quote?: string) =>
-    invoke<Raw>("send_message", { channelId, kind, content, quote }),
-  updateMessage: (msgId: string, content: string) => invoke<Raw>("update_message", { msgId, content }),
-  deleteMessage: (msgId: string) => invoke<Raw>("delete_message", { msgId }),
-  reaction: (msgId: string, emoji: string, add: boolean) => invoke<Raw>("reaction", { msgId, emoji, add }),
-  markRead: (channelId: string, msgId: string, time: number) => invoke<Raw>("mark_read", { channelId, msgId, time }),
-  unread: () => invoke<UnreadDto[]>("unread"),
-  dmChats: (page: number) => invoke<DmPageDto>("dm_chats", { page }),
-  openDm: (userId: string) => invoke<DmChatDto>("open_dm", { userId }),
-  dmMessages: (chatCode: string, before?: string) => invoke<HistoryPage>("dm_messages", { chatCode, before }),
-  markDmRead: (chatCode: string, msgId: string, time: number) => invoke<void>("mark_dm_read", { chatCode, msgId, time }),
-  sendDirect: (userId: string, kind: number, content: string, quote?: string) =>
-    invoke<DmSentDto>("send_direct", { userId, kind, content, quote }),
-  updateDmMessage: (msgId: string, content: string) => invoke<void>("update_dm_message", { msgId, content }),
-  deleteDmMessage: (msgId: string) => invoke<void>("delete_dm_message", { msgId }),
-  dmReaction: (msgId: string, emoji: string, add: boolean) => invoke<void>("dm_reaction", { msgId, emoji, add }),
-  upload: (id: string, name: string, bytes: Uint8Array) =>
-    invoke<AssetDto>("upload", bytes, { headers: { "x-upload-id": id, "x-file-name": encodeURIComponent(name) } }),
+  me: (platform?: Platform) => invokePlatform<Raw>(platform, "me"),
+  guilds: (platform?: Platform) => invokePlatform<Raw[]>(platform, "guilds"),
+  guildFolders: (platform?: Platform) => invokePlatform<unknown>(platform, "guild_folders"),
+  channels: (guildId: string, platform?: Platform) => invokePlatform<ChannelDto[]>(platform, "channels", { guildId }),
+  activateGuild: (guildId: string, platform?: Platform) => invokePlatform<Raw>(platform, "activate_guild", { guildId }),
+  guildAccess: (guildId: string, platform?: Platform) => invokePlatform<GuildAccess>(platform, "guild_access", { guildId }),
+  channelGuild: (channelId: string, platform?: Platform) => invokePlatform<string>(platform, "channel_guild", { channelId }),
+  emojis: (platform?: Platform) => invokePlatform<EmojiSetDto>(platform, "emojis"),
+  members: (guildId: string, channelId: string | undefined, page: number, platform?: Platform) =>
+    invokePlatform<MemberPageDto>(platform, "members", { guildId, channelId, page }),
+  subscribeMembers: (channelId: string, start: number, end: number, platform?: Platform) =>
+    invokePlatform<void>(platform, "subscribe_members", { channelId, start, end }),
+  messages: (channelId: string, before?: string, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<HistoryPage>(ctx?.platform, "messages", withOptional({ channelId, before }, { guildId: ctx?.guildId })),
+  messagesAfter: (channelId: string, after: string, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<HistoryPage>(ctx?.platform, "messages_after", withOptional({ channelId, after }, { guildId: ctx?.guildId })),
+  locateMessage: (msgId: string, platform?: Platform) => invokePlatform<MessageLocation | null>(platform, "locate_message", { msgId }),
+  sendMessage: (channelId: string, kind: number, content: string, quote?: string, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<Raw>(ctx?.platform, "send_message", withOptional({ channelId, kind, content, quote }, { guildId: ctx?.guildId })),
+  updateMessage: (msgId: string, content: string, ctx?: Pick<MessageCtx, "guildId" | "channelId" | "rawTimestamp" | "platform">) =>
+    invokePlatform<Raw>(ctx?.platform, "update_message", withOptional({ msgId, content }, {
+      guildId: ctx?.guildId,
+      channelId: ctx?.channelId,
+      rawTimestamp: ctx?.rawTimestamp,
+    })),
+  deleteMessage: (msgId: string, ctx?: Pick<MessageCtx, "guildId" | "channelId" | "rawTimestamp" | "platform">) =>
+    invokePlatform<Raw>(ctx?.platform, "delete_message", withOptional({ msgId }, {
+      guildId: ctx?.guildId,
+      channelId: ctx?.channelId,
+      rawTimestamp: ctx?.rawTimestamp,
+    })),
+  reaction: (msgId: string, emoji: string, add: boolean, ctx?: Pick<MessageCtx, "guildId" | "channelId" | "anchorId" | "platform">) =>
+    invokePlatform<Raw>(ctx?.platform, "reaction", withOptional({ msgId, emoji, add }, {
+      guildId: ctx?.guildId,
+      channelId: ctx?.channelId,
+      anchorId: ctx?.anchorId,
+    })),
+  markRead: (channelId: string, msgId: string, time: number, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<Raw>(ctx?.platform, "mark_read", withOptional({ channelId, msgId, time }, { guildId: ctx?.guildId })),
+  unread: (guildIds?: string[], platform?: Platform) =>
+    invokePlatform<UnreadDto[]>(platform, "unread", guildIds ? { guildIds } : undefined),
+  conversations: (platform?: Platform) => invokePlatform<Raw>(platform, "conversations"),
+  dmChats: (page: number, platform?: Platform) => invokePlatform<DmPageDto>(platform, "dm_chats", { page }),
+  openDm: (userId: string, platform?: Platform) => invokePlatform<DmChatDto>(platform, "open_dm", { userId }),
+  dmMessages: (chatCode: string, before?: string, platform?: Platform) =>
+    invokePlatform<HistoryPage>(platform, "dm_messages", { chatCode, before }),
+  markDmRead: (chatCode: string, msgId: string, time: number, platform?: Platform) =>
+    invokePlatform<void>(platform, "mark_dm_read", { chatCode, msgId, time }),
+  sendDirect: (userId: string, kind: number, content: string, quote?: string, ctx?: { chatCode?: string; platform?: Platform }) =>
+    invokePlatform<DmSentDto>(ctx?.platform, "send_direct", withOptional({ userId, kind, content, quote }, { chatCode: ctx?.chatCode })),
+  updateDmMessage: (msgId: string, content: string, ctx?: Pick<MessageCtx, "channelId" | "targetId" | "rawTimestamp" | "platform">) =>
+    invokePlatform<void>(ctx?.platform, "update_dm_message", withOptional({ msgId, content }, {
+      channelId: ctx?.channelId,
+      targetId: ctx?.targetId,
+      rawTimestamp: ctx?.rawTimestamp,
+    })),
+  deleteDmMessage: (msgId: string, ctx?: Pick<MessageCtx, "channelId" | "targetId" | "rawTimestamp" | "platform">) =>
+    invokePlatform<void>(ctx?.platform, "delete_dm_message", withOptional({ msgId }, {
+      channelId: ctx?.channelId,
+      targetId: ctx?.targetId,
+      rawTimestamp: ctx?.rawTimestamp,
+    })),
+  dmReaction: (msgId: string, emoji: string, add: boolean, ctx?: Pick<MessageCtx, "channelId" | "targetId" | "anchorId" | "platform">) =>
+    invokePlatform<void>(ctx?.platform, "dm_reaction", withOptional({ msgId, emoji, add }, {
+      channelId: ctx?.channelId,
+      targetId: ctx?.targetId,
+      anchorId: ctx?.anchorId,
+    })),
+  upload: (id: string, name: string, bytes: Uint8Array, platform?: Platform) => {
+    const headers: Record<string, string> = { "x-upload-id": id, "x-file-name": encodeURIComponent(name) };
+    if (platform) headers["x-platform"] = platform;
+    if (platform === "oopz") {
+      const gen = oopzGeneration();
+      return rawInvoke<AssetDto>("upload", bytes, { headers }).catch((e) => {
+        if (errorKind(e) === "unauthorized") onOopzUnauthorized(errorText(e), gen);
+        throw e;
+      });
+    }
+    return invoke<AssetDto>("upload", bytes, { headers });
+  },
   uploadCancel: (id: string) => invoke<void>("upload_cancel", { id }),
-  gatewayStart: () => invoke<void>("gateway_start"),
-  gatewayReconnect: () => invoke<void>("gateway_reconnect"),
-  gatewayStop: () => invoke<void>("gateway_stop"),
+  gatewayStart: (platform?: Platform) => invokePlatform<void>(platform, "gateway_start"),
+  gatewayReconnect: (platform?: Platform) => invokePlatform<void>(platform, "gateway_reconnect"),
+  gatewayStop: (platform?: Platform) => invokePlatform<void>(platform, "gateway_stop"),
   clientLog: (level: "info" | "warn" | "debug", message: string) => rawInvoke<void>("client_log", { level, message }),
-  voiceJoin: (channelId: string, request: number, muted = false, deafened = false, micBeforeDeaf: boolean | null = null, password: string | null = null) =>
-    invoke<number>("voice_join", { channelId, request, audio: { muted, deafened, micBeforeDeaf }, password }),
-  voiceLeave: (request?: number) => invoke<void>("voice_leave", { request: request ?? null }),
+  voiceJoin: (
+    channelId: string,
+    request: number,
+    muted = false,
+    deafened = false,
+    micBeforeDeaf: boolean | null = null,
+    password: string | null = null,
+    ctx?: { platform?: Platform; guildId?: string },
+  ) =>
+    invokePlatform<number>(ctx?.platform, "voice_join", withOptional(
+      { channelId, request, audio: { muted, deafened, micBeforeDeaf }, password },
+      { guildId: ctx?.guildId },
+    )),
+  voiceLeave: (requestOrPlatform?: number | Platform, platform?: Platform) => {
+    const request = typeof requestOrPlatform === "number" ? requestOrPlatform : undefined;
+    const p = typeof requestOrPlatform === "string" ? requestOrPlatform : platform;
+    return invokePlatform<void>(p, "voice_leave", request !== undefined ? { request } : undefined);
+  },
   voiceWake: () => invoke<void>("voice_wake"),
-  goliveAllowed: () => invoke<boolean>("golive_allowed"),
+  goliveAllowed: (platform?: Platform) => invokePlatform<boolean>(platform, "golive_allowed"),
   voiceSetMic: (generation: number, paused: boolean) => invoke<void>("voice_set_mic", { generation, paused }),
   audioInputs: () => invoke<{ devices: InputDevice[]; selected: string | null }>("audio_inputs"),
   setAudioInput: (id: string | null) => invoke<void>("set_audio_input", { id }),
@@ -199,12 +317,21 @@ export const api = {
   audioOutputs: () => invoke<{ devices: InputDevice[]; selected: string | null }>("audio_outputs"),
   setAudioOutput: (id: string | null) => invoke<void>("set_audio_output", { id }),
   voiceSetVolume: (userId: string, percent: number) => invoke<void>("voice_set_volume", { userId, percent }),
-  guildMute: (guildId: string, userId: string, kind: "mute" | "deafen", on: boolean) => invoke<void>("guild_mute", { guildId, userId, kind, on }),
-  guildMutes: (guildId: string) => invoke<{ mute: string[]; deafen: string[] }>("guild_mutes", { guildId }),
-  voiceKick: (channelId: string, userId: string) => invoke<void>("voice_kick", { channelId, userId }),
-  voiceMove: (channelId: string, userId: string) => invoke<void>("voice_move", { channelId, userId }),
-  guildKick: (guildId: string, userId: string) => invoke<void>("guild_kick", { guildId, userId }),
-  guildBan: (guildId: string, userId: string) => invoke<void>("guild_ban", { guildId, userId }),
+  guildMute: (guildId: string, userId: string, kind: "mute" | "deafen", on: boolean, platform?: Platform) =>
+    invokePlatform<void>(platform, "guild_mute", { guildId, userId, kind, on }),
+  guildMutes: (guildId: string, platform?: Platform) =>
+    invokePlatform<{ mute: string[]; deafen: string[] }>(platform, "guild_mutes", { guildId }),
+  voiceKick: (channelId: string, userId: string, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<void>(ctx?.platform, "voice_kick", withOptional({ channelId, userId }, { guildId: ctx?.guildId })),
+  voiceMove: (channelId: string, userId: string, ctx?: { fromChannelId?: string; guildId?: string; platform?: Platform }) =>
+    invokePlatform<void>(ctx?.platform, "voice_move", withOptional({ channelId, userId }, {
+      fromChannelId: ctx?.fromChannelId,
+      guildId: ctx?.guildId,
+    })),
+  guildKick: (guildId: string, userId: string, platform?: Platform) =>
+    invokePlatform<void>(platform, "guild_kick", { guildId, userId }),
+  guildBan: (guildId: string, userId: string, platform?: Platform) =>
+    invokePlatform<void>(platform, "guild_ban", { guildId, userId }),
   voiceSetPeerDenoise: (userId: string, on: boolean) => invoke<void>("voice_set_peer_denoise", { userId, on }),
   voiceSetMaster: (percent: number) => invoke<void>("voice_set_master", { percent }),
   voiceSetGain: (percent: number) => invoke<number>("voice_set_gain", { percent }),

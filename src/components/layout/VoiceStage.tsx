@@ -1,10 +1,10 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
-import { ChevronDown, ChevronUp, Headphones, LogOut, Mic, MonitorPlay, ScreenShare, Undo2, Volume2 } from "lucide-solid";
-import { dropSelfFromVoice, liveOf, session } from "../../stores/session";
+import { ChevronDown, ChevronUp, Headphones, LogOut, MessageSquare, Mic, MonitorPlay, ScreenShare, Undo2, Volume2 } from "lucide-solid";
+import { dropSelfFromVoice, liveOf, readable, report, selectChannel, session } from "../../stores/session";
 import { share } from "../../stores/share";
 import { setStageCollapsed, ui } from "../../stores/ui";
-import { attachCanvas, detachCanvas, selfWatchable, startWatch, watch, watching } from "../../stores/watch";
+import { attachCanvas, clearWatchError, detachCanvas, selfWatchable, startWatch, watch, watching } from "../../stores/watch";
 import ScreenView from "./ScreenView";
 import { disconnectVoice, isSpeaking, mic, micFailed, output, setPeerVolume, toggleDeafen, toggleMic, togglePeerMute, voice, voiceActive, volumeOf as peerVolume, type VoicePeer } from "../../stores/voice";
 import { HeadphoneOffIcon, MicOffIcon, SpeakerOffMark, VoiceIcon } from "../common/icons";
@@ -28,8 +28,8 @@ function Card(p: { peer: VoicePeer }) {
   const self = () => p.peer.id === voice.me?.id;
   const name = () => p.peer.name || "未知用户";
   const live = () => (self() ? share.phase === "live" : Boolean(liveOf(voice.channelId, p.peer.id)));
-  const micOff = () => p.peer.serverMute || mic.muted || micFailed();
-  const headsetOff = () => Boolean(p.peer.serverDeafen) || output.deafened;
+  const micOff = () => p.peer.serverMute || (self() ? mic.muted || micFailed() : p.peer.micOff);
+  const headsetOff = () => Boolean(p.peer.serverDeafen) || (self() ? output.deafened : p.peer.headsetOff);
   const speaking = () => isSpeaking(p.peer.id) && !p.peer.serverMute && !(self() ? mic.muted : p.peer.micOff);
   const peerMuted = () => peerVolume(p.peer.id) === 0;
   const watched = () => watching() && watch.userId === p.peer.id && watch.channelId === voice.channelId;
@@ -104,6 +104,12 @@ function Card(p: { peer: VoicePeer }) {
 }
 
 export default function VoiceStage() {
+  createEffect(() => {
+    if (watch.error) {
+      report(watch.error);
+      clearWatchError();
+    }
+  });
   const peers = () => (voice.me ? [voice.me, ...voice.peers] : voice.peers);
   const ch = () => channelOf(voice.channelId);
   const collapsed = () => ui.stageCollapsed;
@@ -118,6 +124,11 @@ export default function VoiceStage() {
           <span class="stage-live-mark" data-tip={`${liveCount()}人正在屏幕共享`} aria-label={`${liveCount()}人正在屏幕共享`} role="img"><ScreenShare size={16} /></span>
         </Show>
         <span class="stage-gap" />
+        <Show when={readable(voice.channelId)}>
+          <button class="icon-btn" data-tip="频道文字" aria-label="频道文字" onClick={() => void selectChannel(voice.channelId)}>
+            <MessageSquare size={18} />
+          </button>
+        </Show>
         <button class="icon-btn stage-fold" aria-expanded={!collapsed()} data-tip={collapsed() ? "展开" : "折叠"} aria-label={collapsed() ? "展开" : "折叠"} onClick={() => setStageCollapsed(!collapsed())}>
           {collapsed() ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
         </button>

@@ -184,15 +184,26 @@ pub(super) async fn run_loop(
                         play.sync(playback, false).await;
                     }
                     let actions = mic.mic.set_muted(muted);
+                    log::info!(
+                        "KOOK 控制闭麦 muted={muted} mic_muted={} running={} actions={actions:?}",
+                        mic.mic.muted(),
+                        mic.mic.running()
+                    );
                     mic.apply(actions, capture, Some(tx)).await;
                 }
                 Some(Ctl::Deafen(on, tx)) => {
                     let change = deafen_prefs(mic.prefs, on);
+                    log::info!("KOOK 控制听筒 deafened={on} mic_change={change:?}");
                     play.sync_headset();
                     play.sync(playback, false).await;
                     match change {
                         Some(muted) => {
                             let actions = mic.mic.set_muted(muted);
+                            log::info!(
+                                "KOOK 听筒联动闭麦 muted={muted} mic_muted={} running={} actions={actions:?}",
+                                mic.mic.muted(),
+                                mic.mic.running()
+                            );
                             mic.apply(actions, capture, Some(tx)).await;
                         }
                         None => {
@@ -287,7 +298,13 @@ pub(super) async fn run_loop(
             _ = speak.tick(), if play.live => play.tick(),
             Some(ev) = ch.out.recv() => play.on_output(ev, playback),
             Some((pause, result)) = ch.done.recv() => {
+                let err = result.as_ref().err().cloned();
                 let actions = mic.mic.on_producer(pause, result);
+                log::info!(
+                    "KOOK MicCtl::on_producer pause={pause} err={err:?} mic_muted={} running={} actions={actions:?}",
+                    mic.mic.muted(),
+                    mic.mic.running()
+                );
                 mic.sync_prefs();
                 mic.apply(actions, capture, None).await;
             }
@@ -303,6 +320,13 @@ pub(super) async fn run_loop(
                     let _ = health.on_media(0, true, Instant::now());
                     sink(VoiceEvent::state(Phase::Connected, None, None));
                     let actions = mic.mic.on_connected(live.say, live.paused);
+                    log::info!(
+                        "KOOK MicCtl::on_connected say={} paused={} mic_muted={} running={} actions={actions:?}",
+                        live.say,
+                        live.paused,
+                        mic.mic.muted(),
+                        mic.mic.running()
+                    );
                     mic.apply(actions, capture, None).await;
                     play.live = true;
                     play.sync_headset();
@@ -349,6 +373,11 @@ pub(super) async fn run_loop(
                         live.say = say;
                         room.on_notification(&method, &data, &live.params, sink);
                         let actions = mic.mic.set_say(say);
+                        log::info!(
+                            "KOOK 自己发言权限变更 method={method} permission_say={say} mic_muted={} running={} actions={actions:?}",
+                            mic.mic.muted(),
+                            mic.mic.running()
+                        );
                         mic.apply(actions, capture, None).await;
                     } else if let Some(offer) = room.on_notification(&method, &data, &live.params, sink)
                         && let Ok(sdp) = offer

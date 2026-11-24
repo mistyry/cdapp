@@ -32,6 +32,24 @@ export function KookHash(p: { size?: number; restricted?: boolean }) {
   return <Frame size={p.size} cut={p.restricted} badge={p.restricted ? <EyeBadge /> : undefined}><path d={HASH} /></Frame>;
 }
 
+export function HomeIcon(p: { size?: number; restricted?: boolean }) {
+  return (
+    <Frame size={p.size} cut={p.restricted} badge={p.restricted ? <EyeBadge /> : undefined}>
+      <path d="M2.6 7.4 8 2.8l5.4 4.6" />
+      <path d="M4.2 6.5v6.7h7.6V6.5" />
+    </Frame>
+  );
+}
+
+export function ArticleIcon(p: { size?: number; restricted?: boolean }) {
+  return (
+    <Frame size={p.size} cut={p.restricted} badge={p.restricted ? <EyeBadge /> : undefined}>
+      <rect x="2.8" y="2.4" width="10.4" height="11.2" rx="1.6" />
+      <path d="M5.4 6h5.2M5.4 8.6h5.2M5.4 11.2h3.2" />
+    </Frame>
+  );
+}
+
 export function VoiceIcon(p: { size?: number; restricted?: boolean }) {
   return (
     <Frame size={p.size} cut={p.restricted} badge={p.restricted ? <EyeBadge /> : undefined}>

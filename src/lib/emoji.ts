@@ -6,11 +6,13 @@ export type Pick =
   | { kind: "custom"; id: string; name: string; animated: boolean; guildId: string };
 
 export type Purpose =
-  | { use: "send"; guildId: string | null }
-  | { use: "react"; guildId: string | null };
+  | { use: "send"; guildId: string | null; platform?: "kook" | "oopz" }
+  | { use: "react"; guildId: string | null; platform?: "kook" | "oopz" };
 
 export function unavailable(p: Pick, purpose: Purpose): string | null {
-  if (p.kind === "unicode" || !p.guildId) return null;
+  if (p.kind === "unicode") return null;
+  if (purpose.platform === "oopz") return "OOPZ 仅支持默认表情";
+  if (!p.guildId) return null;
   if (!purpose.guildId) return purpose.use === "send" ? "私信中不能发送服务器表情" : "私信中不能用服务器表情回应";
   return p.guildId === purpose.guildId ? null : "只能在所属服务器中使用";
 }

@@ -106,6 +106,10 @@ pub(super) async fn join(
     let say = me.permission_say;
     let me_id = me.id.clone();
     let paused = me.mic_off;
+    log::info!(
+        "KOOK initSpeaking 完成 pauseMic={muted} pauseHeadSet={deafened} me_mic_off={} permission_say={say} live_paused={paused}",
+        me.mic_off
+    );
     let producer_id = init
         .pointer("/producer/id")
         .and_then(Value::as_str)

@@ -82,18 +82,18 @@ export default function App() {
         <Match when={session.phase === "ready"}>
           <GuildBar />
           <div class="shell">
-            <Show when={session.me}><ConnectionBar /></Show>
+            <Show when={session.me || session.oopz}><ConnectionBar /></Show>
             <ChannelSidebar />
             <div class="stage-col">
-              <Show when={session.me && stageShown()}><VoiceStage /></Show>
+              <Show when={(session.me || session.oopz) && stageShown()}><VoiceStage /></Show>
               <div class="stage-row">
                 <ChatPane />
-                <Show when={session.me && ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
+                <Show when={ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
               </div>
             </div>
           </div>
           <Show when={ui.settings}><Settings /></Show>
-          <Show when={session.me}>
+          <Show when={session.me || session.oopz}>
             <PasswordPrompt />
             <ScreenSharePicker />
             <Show when={watching() && (watch.mode === "app" || watch.mode === "screen")}>

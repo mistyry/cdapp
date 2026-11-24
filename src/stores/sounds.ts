@@ -1,23 +1,32 @@
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { Channel } from "@tauri-apps/api/core";
-import { api, errorText } from "../lib/api";
+import { api, errorText, type Platform } from "../lib/api";
 
 export const [shareSdkReady, setShareSdkReady] = createSignal(false);
 export const [shareSdkState, setShareSdkState] = createStore({ phase: "idle" as "idle" | "loading" | "ready" | "failed", message: null as string | null });
-let sdkSync: Promise<void> | null = null;
+const sdkSync = new Map<string, Promise<void>>();
+let sdkTarget = "default";
 
-export function retryShareSdk(): Promise<void> {
-  if (sdkSync) return sdkSync;
+export function retryShareSdk(platform?: Platform): Promise<void> {
+  const key = platform ?? "default";
+  sdkTarget = key;
+  const inflight = sdkSync.get(key);
+  if (inflight) return inflight;
   setShareSdkState({ phase: "loading", message: null });
-  sdkSync = api.shareSdkSync().then((s) => {
+  const p = api.shareSdkSync(platform).then((s) => {
+    if (sdkTarget !== key) return;
     setShareSdkReady(s.status === "ready");
     setShareSdkState({ phase: s.status === "ready" ? "ready" : "failed", message: s.status === "ready" ? null : s.message });
   }).catch((e) => {
+    if (sdkTarget !== key) return;
     setShareSdkReady(false);
     setShareSdkState({ phase: "failed", message: errorText(e) });
-  }).finally(() => { sdkSync = null; });
-  return sdkSync;
+  }).finally(() => {
+    if (sdkSync.get(key) === p) sdkSync.delete(key);
+  });
+  sdkSync.set(key, p);
+  return p;
 }
 
 export const [sounds, setSounds] = createStore({

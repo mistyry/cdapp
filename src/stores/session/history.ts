@@ -2,9 +2,16 @@ import { api } from "../../lib/api";
 import type { History, Message } from "../types";
 import { currentChannelId } from "../ui";
 import { toMessage } from "./convert";
-import { denied } from "./access";
+import { denied, isUnjoinedKookVoice } from "./access";
 import { removeMessage } from "./edit";
-import { isDmKey, report, session, setSession, st } from "./state";
+import { channelPlatform, guildOfAny, isDmKey, platformGen, report, scopedPlatform, session, setSession } from "./state";
+
+function msgCtx(channelId: string) {
+  const platform = channelPlatform(channelId);
+  const p = scopedPlatform(platform);
+  if (!p) return undefined;
+  return { guildId: guildOfAny(channelId)?.id, platform: p };
+}
 
 export const listGen = new Map<string, number>();
 export const genOf = (channelId: string) => listGen.get(channelId) ?? 0;
@@ -88,23 +95,29 @@ export function loadHistory(channelId: string): Promise<void> {
 }
 
 export async function firstLoad(channelId: string) {
-  const gen = st.account;
+  if (isUnjoinedKookVoice(channelId)) return;
+  const platform = channelPlatform(channelId);
+  const gen = platformGen(platform);
   loading.set(channelId, []);
   const log = trackFetch(channelId);
   patchHistory(channelId, { failed: false, loading: true });
   try {
-    const page = await api.messages(channelId);
-    if (gen !== st.account || denied(channelId)) return;
+    const page = await api.messages(channelId, undefined, msgCtx(channelId));
+    if (gen !== platformGen(platform) || denied(channelId)) return;
     const fetched = settleFetched(channelId, page.items.map(toMessage), log);
     const cur = session.messages[channelId] ?? [];
     setSession("messages", channelId, mergeMessages(freshen(cur, fetched), loading.get(channelId) ?? [], fetched));
     patchHistory(channelId, { end: page.end, loading: false });
   } catch (e) {
-    if (gen !== st.account) return;
+    if (gen !== platformGen(platform)) return;
+    if (isUnjoinedKookVoice(channelId)) {
+      patchHistory(channelId, { loading: false });
+      return;
+    }
     patchHistory(channelId, { failed: true, loading: false });
     if (currentChannelId() === channelId) report(e);
   } finally {
-    if (gen === st.account) {
+    if (gen === platformGen(platform)) {
       loading.delete(channelId);
       untrackFetch(channelId, log);
     }
@@ -112,7 +125,9 @@ export async function firstLoad(channelId: string) {
 }
 
 export async function refreshLatest(channelId: string): Promise<boolean> {
-  const gen = st.account;
+  if (isUnjoinedKookVoice(channelId)) return true;
+  const platform = channelPlatform(channelId);
+  const gen = platformGen(platform);
   const lg = genOf(channelId);
   const known = new Set((session.messages[channelId] ?? []).map((m) => m.id));
   const got: Message[] = [];
@@ -122,8 +137,8 @@ export async function refreshLatest(channelId: string): Promise<boolean> {
   try {
     let cursor: string | undefined;
     for (let i = 0; i < MAX_GAP_PAGES; i++) {
-      const page = await api.messages(channelId, cursor);
-      if (gen !== st.account || !session.messages[channelId] || lg !== genOf(channelId)) return true;
+      const page = await api.messages(channelId, cursor, msgCtx(channelId));
+      if (gen !== platformGen(platform) || !session.messages[channelId] || lg !== genOf(channelId)) return true;
       const fetched = page.items.map(toMessage);
       got.unshift(...fetched);
       end = page.end;
@@ -132,12 +147,13 @@ export async function refreshLatest(channelId: string): Promise<boolean> {
       cursor = fetched[0].id;
     }
   } catch (e) {
-    if (gen === st.account && currentChannelId() === channelId) report(e);
+    if (gen === platformGen(platform) && isUnjoinedKookVoice(channelId)) return true;
+    if (gen === platformGen(platform) && currentChannelId() === channelId) report(e);
     return false;
   } finally {
-    if (gen === st.account) untrackFetch(channelId, log);
+    if (gen === platformGen(platform)) untrackFetch(channelId, log);
   }
-  if (gen !== st.account || !session.messages[channelId] || lg !== genOf(channelId) || denied(channelId)) return true;
+  if (gen !== platformGen(platform) || !session.messages[channelId] || lg !== genOf(channelId) || denied(channelId)) return true;
   got.splice(0, got.length, ...settleFetched(channelId, got.slice(), log));
   if (session.history[channelId]?.newer) {
     patchHistory(channelId, { newer: false });
@@ -156,37 +172,41 @@ export async function refreshLatest(channelId: string): Promise<boolean> {
 }
 
 export async function loadOlder(channelId: string) {
+  if (isUnjoinedKookVoice(channelId)) return;
   const h = session.history[channelId];
   const list = session.messages[channelId];
   if (!h || !list || h.end || h.loading) return;
   const cursor = list[0]?.id;
   if (!cursor) return patchHistory(channelId, { end: true });
-  const gen = st.account;
+  const platform = channelPlatform(channelId);
+  const gen = platformGen(platform);
   const lg = genOf(channelId);
   patchHistory(channelId, { loading: true, failed: false });
   try {
-    const page = await api.messages(channelId, cursor);
-    if (gen !== st.account || !session.messages[channelId]) return;
+    const page = await api.messages(channelId, cursor, msgCtx(channelId));
+    if (gen !== platformGen(platform) || !session.messages[channelId]) return;
     if (lg !== genOf(channelId)) return patchHistory(channelId, { loading: false });
     const fetched = settleFetched(channelId, page.items.map(toMessage));
     const fresh = fetched.filter((m) => !session.messages[channelId].some((x) => x.id === m.id));
     if (fresh.length) setSession("messages", channelId, (l) => mergeMessages(fresh, l));
     patchHistory(channelId, { end: page.end || fresh.length === 0, loading: false });
   } catch {
-    if (gen === st.account) patchHistory(channelId, { failed: lg === genOf(channelId), loading: false });
+    if (gen === platformGen(platform)) patchHistory(channelId, { failed: !isUnjoinedKookVoice(channelId) && lg === genOf(channelId), loading: false });
   }
 }
 
 export const newerLoads = new Set<string>();
 export async function loadNewer(channelId: string) {
+  if (isUnjoinedKookVoice(channelId)) return;
   const list = session.messages[channelId];
   if (!session.history[channelId]?.newer || !list?.length || newerLoads.has(channelId)) return;
-  const gen = st.account;
+  const platform = channelPlatform(channelId);
+  const gen = platformGen(platform);
   const lg = genOf(channelId);
   newerLoads.add(channelId);
   try {
-    const page = await api.messagesAfter(channelId, list[list.length - 1].id);
-    if (gen !== st.account || lg !== genOf(channelId) || !session.messages[channelId]) return;
+    const page = await api.messagesAfter(channelId, list[list.length - 1].id, msgCtx(channelId));
+    if (gen !== platformGen(platform) || lg !== genOf(channelId) || !session.messages[channelId]) return;
     const fetched = settleFetched(channelId, page.items.map(toMessage));
     if (page.end || !fetched.length) {
       setSession("messages", channelId, (l) => mergeMessages(l, fetched, held.get(channelId) ?? []));
@@ -194,9 +214,9 @@ export async function loadNewer(channelId: string) {
       patchHistory(channelId, { newer: false });
     } else setSession("messages", channelId, (l) => mergeMessages(l, fetched));
   } catch (e) {
-    if (gen === st.account && currentChannelId() === channelId) report(e);
+    if (gen === platformGen(platform) && currentChannelId() === channelId) report(e);
   } finally {
-    if (gen === st.account) newerLoads.delete(channelId);
+    if (gen === platformGen(platform)) newerLoads.delete(channelId);
   }
 }
 
@@ -236,10 +256,20 @@ export async function jumpTo(channelId: string, id: string | undefined): Promise
     setSession("error", "原消息不在已加载的私信记录中，请向上翻页后再试");
     return "failed";
   }
-  const gen = st.account;
-  const stale = () => gen !== st.account || jumps.get(channelId) !== seq || currentChannelId() !== channelId || !session.messages[channelId];
+  const platform = channelPlatform(channelId);
+  if (platform === "oopz") {
+    setSession("error", "请向上翻页加载更早消息");
+    return "failed";
+  }
+  if (isUnjoinedKookVoice(channelId)) {
+    setSession("error", "加入语音频道后才能查看更早消息");
+    return "failed";
+  }
+  const gen = platformGen(platform);
+  const stale = () => gen !== platformGen(platform) || jumps.get(channelId) !== seq || currentChannelId() !== channelId || !session.messages[channelId];
   try {
-    const loc = await api.locateMessage(id);
+    const ctx = msgCtx(channelId);
+    const loc = await api.locateMessage(id, ctx?.platform);
     if (stale()) return "stale";
     if (!loc) {
       markQuoteGone(channelId, id);
@@ -251,10 +281,10 @@ export async function jumpTo(channelId: string, id: string | undefined): Promise
       return "elsewhere";
     }
     if (session.messages[channelId]?.some((m) => m.id === id)) return focus();
-    const after = await api.messagesAfter(channelId, id);
+    const after = await api.messagesAfter(channelId, id, ctx);
     if (stale()) return "stale";
     const newer = after.items.map(toMessage);
-    const before = await api.messages(channelId, newer[0]?.id);
+    const before = await api.messages(channelId, newer[0]?.id, ctx);
     if (stale()) return "stale";
     const older = before.items.map(toMessage);
     const fragment = settleFetched(channelId, mergeMessages(older, newer));

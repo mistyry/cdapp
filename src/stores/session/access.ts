@@ -1,20 +1,29 @@
-import { api } from "../../lib/api";
-import { channelPerms, checkPerms, has, Perm, type PermCheck } from "../../lib/perms";
-import type { Channel } from "../types";
+import { api, type Platform } from "../../lib/api";
+import { channelPerms, checkPerms, has, Perm, type GuildAccess, type PermCheck, type UserOverwrite } from "../../lib/perms";
+import type { Channel, Guild } from "../types";
 import { ui, setUi, NONE, type Target } from "../ui";
 import { createStore } from "solid-js/store";
 import { joinVoice, revokeVoice, setPasswordHandler, voice, voiceActive } from "../voice";
 import { dmOf } from "./dm";
 import { reloadChannels, selectChannel } from "./nav";
-import { channelById, dmKey, guildOf, report, session, setSession, st } from "./state";
+import { channelById, channelPlatform, dmKey, guildOf, guildPlatform, platformGen, platformMeId, report, scopedPlatform, session, setSession, st } from "./state";
+
+function effectiveUserOverwrites(platform: Platform, a: GuildAccess, ch: Channel, meId: string): UserOverwrite[] {
+  const base = ch.userOverwrites ?? [];
+  if (platform !== "oopz" || !ch.secret) return base;
+  if (!(a.privateChannels ?? []).includes(ch.id)) return base;
+  return [...base, { userId: meId, allow: Perm.VIEW | Perm.VOICE_CONNECT, deny: 0 }];
+}
 
 export function canSend(t: Target = ui.target): boolean {
-  if (!session.me) return false;
   if (t.kind === "dm") {
     const c = dmOf(t.chatId);
-    return Boolean(c && c.target.id && !c.target.system);
+    if (!c || !c.target.id || c.target.system) return false;
+    return Boolean(platformMeId(c.platform ?? "kook"));
   }
-  return t.kind === "channel" && Boolean(guildOf(t.channelId)) && sendBlock(t) === null;
+  if (t.kind !== "channel") return false;
+  if (!platformMeId(guildPlatform(t.guildId))) return false;
+  return Boolean(guildOf(t.channelId)) && sendBlock(t) === null;
 }
 
 export function msgKey(t: Target): string {
@@ -26,13 +35,14 @@ let accessSeq = 0;
 export function loadAccess(guildId: string, fresh = false): Promise<boolean> {
   const running = accessLoads.get(guildId);
   if (running && !fresh) return running.p;
-  const gen = st.account;
+  const platform = guildPlatform(guildId);
+  const gen = platformGen(platform);
   const seq = ++accessSeq;
   if (session.access[guildId]?.status !== "ready") setSession("access", guildId, { status: "loading" });
-  const latest = () => gen === st.account && accessLoads.get(guildId)?.seq === seq;
-  const p = api.guildAccess(guildId).then(
+  const latest = () => gen === platformGen(platform) && accessLoads.get(guildId)?.seq === seq;
+  const p = api.guildAccess(guildId, scopedPlatform(platform)).then(
     (data) => {
-      if (!latest()) return gen === st.account;
+      if (!latest()) return gen === platformGen(platform);
       setSession("access", guildId, { status: "ready", data });
       leaveHidden();
       return true;
@@ -50,15 +60,29 @@ export function loadAccess(guildId: string, fresh = false): Promise<boolean> {
   return p;
 }
 
+export function isUnjoinedKookVoice(channelId: string): boolean {
+  const hit = channelById(channelId);
+  if (!hit || hit.channel.type !== "voice") return false;
+  if (guildPlatform(hit.guildId) !== "kook") return false;
+  return !(voiceActive() && voice.channelId === channelId);
+}
+
+export function canOpenChat(g: Guild, c: Channel): boolean {
+  if (c.type === "text") return true;
+  if (c.type !== "voice") return false;
+  return (g.platform ?? "kook") === "oopz" || (voiceActive() && voice.channelId === c.id);
+}
+
 export function leaveHidden() {
   purgeHidden();
   const vc = voice.channelId;
   if (vc && voiceActive() && voiceBlock(vc) === "denied") void revokeVoice();
   const t = ui.target;
   if (t.kind !== "channel") return;
-  const hit = channelById(t.channelId);
-  if (hit && visible(hit.channel)) return;
-  const next = (session.guilds.find((g) => g.id === t.guildId)?.groups ?? []).flatMap((g) => g.channels).find((c) => c.type === "text" && visible(c));
+  if (readable(t.channelId)) return;
+  const g = session.guilds.find((x) => x.id === t.guildId);
+  const all = g ? g.groups.flatMap((grp) => grp.channels).filter((c) => canOpenChat(g, c) && readable(c.id)) : [];
+  const next = all.find((c) => c.type === "text") ?? all[0];
   if (next) void selectChannel(next.id);
   else {
     st.epoch++;
@@ -69,8 +93,10 @@ export function leaveHidden() {
 export function permsOf(channelId: string): number | null {
   const hit = channelById(channelId);
   const a = hit && session.access[hit.guildId];
-  if (!hit || a?.status !== "ready" || !a.data || !session.me) return null;
-  return channelPerms(a.data, session.me.id, hit.channel.overwrites, hit.channel.userOverwrites);
+  const platform = hit ? guildPlatform(hit.guildId) : "kook";
+  const meId = platformMeId(platform);
+  if (!hit || a?.status !== "ready" || !a.data || !meId) return null;
+  return channelPerms(a.data, meId, hit.channel.overwrites, effectiveUserOverwrites(platform, a.data, hit.channel, meId));
 }
 
 export async function checkChannelPerms(channelId: string, fresh = false): Promise<(PermCheck & { channelId: string; guildId: string; name: string }) | null> {
@@ -79,19 +105,24 @@ export async function checkChannelPerms(channelId: string, fresh = false): Promi
   if (fresh || session.access[hit.guildId]?.status !== "ready") await loadAccess(hit.guildId, fresh);
   const a = session.access[hit.guildId];
   const cur = channelById(channelId);
-  if (!cur || a?.status !== "ready" || !a.data || !session.me) return null;
-  const r = checkPerms(a.data, session.me.id, cur.channel.overwrites, cur.channel.userOverwrites);
+  const platform = guildPlatform(hit.guildId);
+  const meId = platformMeId(platform);
+  if (!cur || a?.status !== "ready" || !a.data || !meId) return null;
+  const r = checkPerms(a.data, meId, cur.channel.overwrites, effectiveUserOverwrites(platform, a.data, cur.channel, meId));
   return { ...r, channelId, guildId: cur.guildId, name: cur.channel.name };
 }
 
 export function visible(c: Channel): boolean {
   const p = permsOf(c.id);
+  if (channelPlatform(c.id) === "oopz") return p !== null;
   return p !== null && has(p, Perm.VIEW);
 }
 
 export function readable(channelId: string): boolean {
   const hit = channelById(channelId);
-  return Boolean(hit && visible(hit.channel));
+  if (!hit) return false;
+  const p = permsOf(channelId);
+  return p !== null && has(p, Perm.VIEW);
 }
 
 export function denied(channelId: string): boolean {
@@ -139,12 +170,14 @@ export function refreshAccess(guildId: string): Promise<boolean> {
 export const [pwPrompt, setPwPrompt] = createStore<{ channelId: string; error: string | null }>({ channelId: "", error: null });
 
 let enterSeq = 0;
-export async function enterVoice(channelId: string, password: string | null = null): Promise<void> {
-  const gen = st.account;
+export async function enterVoice(channelId: string, password: string | null = null, platformHint?: Platform): Promise<void> {
+  const gens = { kook: st.account, oopz: st.oopzAccount };
   const my = ++enterSeq;
-  const stale = () => gen !== st.account || my !== enterSeq;
+  const stale = () => gens.kook !== st.account || gens.oopz !== st.oopzAccount || my !== enterSeq;
   if (!channelById(channelId)) {
-    const gid = await api.channelGuild(channelId).catch(() => "");
+    const hint = platformHint ?? (ui.view && ui.view !== "__dm__" ? guildPlatform(ui.view) : undefined);
+    const viewPlatform = hint ? scopedPlatform(hint) : undefined;
+    const gid = await api.channelGuild(channelId, viewPlatform).catch(() => "");
     if (stale()) return;
     if (gid && session.guilds.some((g) => g.id === gid)) await reloadChannels(gid);
     if (stale()) return;
@@ -163,7 +196,7 @@ export async function enterVoice(channelId: string, password: string | null = nu
   }
   setPwPrompt({ channelId: "", error: null });
   lastPassword = { channelId, used: Boolean(password) };
-  await joinVoice(channelId, password);
+  await joinVoice(channelId, password, platformHint);
 }
 
 let lastPassword = { channelId: "", used: false };
@@ -178,13 +211,25 @@ export function cancelPassword() {
   setPwPrompt({ channelId: "", error: null });
 }
 
-export function sendBlock(t: Target = ui.target): null | "loading" | "failed" | "denied" | "none" {
+export type SendBlockReason = "loading" | "failed" | "denied" | "voice" | "none";
+
+export const SEND_BLOCK_TEXT: Record<SendBlockReason, string> = {
+  loading: "正在确认发送权限",
+  failed: "无法确认发送权限",
+  denied: "此频道为只读",
+  voice: "加入语音频道后才能发言",
+  none: "无法在此发送消息",
+};
+
+export function sendBlock(t: Target = ui.target): null | SendBlockReason {
   if (t.kind !== "channel") return "none";
   const st = session.access[t.guildId]?.status;
   if (st === "failed") return "failed";
   const p = permsOf(t.channelId);
   if (p === null) return st === "ready" ? "none" : "loading";
-  return has(p, Perm.VIEW | Perm.SEND) ? null : "denied";
+  if (!has(p, Perm.VIEW | Perm.SEND)) return "denied";
+  if (isUnjoinedKookVoice(t.channelId)) return "voice";
+  return null;
 }
 
 export function resetAccess() {

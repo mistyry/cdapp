@@ -1,6 +1,6 @@
 import { createEffect, For, on, onCleanup, Show } from "solid-js";
 import type { MemberDto } from "../../lib/api";
-import { closeMembers, ensureMembers, openDmWith, loadMoreMembers, refreshMembers, session } from "../../stores/session";
+import { closeMembers, ensureMembers, guildPlatform, openDmWith, loadMoreMembers, platformMeId, refreshMembers, session } from "../../stores/session";
 import { ui } from "../../stores/ui";
 import Avatar from "../common/Avatar";
 import { MemberSkeleton } from "../common/Skeleton";
@@ -9,10 +9,11 @@ const hex = (c: number) => (c ? `#${c.toString(16).padStart(6, "0")}` : undefine
 
 function Row(p: { m: MemberDto }) {
   const user = () => ({ id: p.m.id, name: p.m.nickname || p.m.username || "未知用户", avatar: p.m.avatar || undefined, online: p.m.online });
-  const canOpen = () => !p.m.bot && session.me?.id !== p.m.id;
-  const open = () => canOpen() && void openDmWith(p.m.id);
+  const platform = () => guildPlatform(session.members?.guildId ?? ui.view);
+  const canOpen = () => !p.m.bot && platformMeId(platform()) !== p.m.id;
+  const open = () => canOpen() && void openDmWith(p.m.id, platform());
   return (
-    <div class={`member ${p.m.online ? "" : "offline"}`} data-tip={`${user().name}#${p.m.identifyNum}`}
+    <div class={`member ${p.m.online ? "" : "offline"}`} data-tip={p.m.identifyNum ? `${user().name}#${p.m.identifyNum}` : user().name}
       role={canOpen() ? "button" : undefined} tabIndex={canOpen() ? 0 : undefined} aria-label={canOpen() ? `向 ${user().name} 发私信` : undefined}
       onDblClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}>
       <Avatar user={user()} size={32} status />

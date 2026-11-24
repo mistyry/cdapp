@@ -2,7 +2,8 @@ import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 import { Check, Monitor, X } from "lucide-solid";
 import type { ShareSource } from "../../lib/api";
 import { api } from "../../lib/api";
-import { FRAME_RATES, RESOLUTIONS, loadSources, setShareAudio, share, shareAudio, sharing, startShare, updateShare } from "../../stores/share";
+import { defaultTierFor, frameRatesFor, loadSources, resolutionsFor, setShareAudio, share, shareAudio, sharing, startShare, updateShare } from "../../stores/share";
+import { voicePlatform } from "../../stores/voice";
 
 type Tab = "screen" | "window";
 
@@ -32,11 +33,13 @@ export default function ScreenSharePicker() {
       live ? Promise.resolve([] as ShareSource[]) : api.sharePreviewOpen().catch(() => {}).then(loadSources),
     );
     if (!live) onCleanup(() => void api.sharePreviewClose().catch(() => {}));
+    const plat = () => voicePlatform();
+    const tier0 = defaultTierFor(plat());
     const [tab, setTab] = createSignal<Tab>("screen");
     const [picked, setPicked] = createSignal<Record<Tab, string | null>>({ screen: null, window: null });
     const [step, setStep] = createSignal<"source" | "quality">(live ? "quality" : "source");
-    const [res, setRes] = createSignal(share.resolution);
-    const [fps, setFps] = createSignal(share.frameRate);
+    const [res, setRes] = createSignal(live ? share.resolution : tier0.resolution);
+    const [fps, setFps] = createSignal(live ? share.frameRate : tier0.frameRate);
     const list = () => (sources() ?? []).filter((s) => s.kind === tab());
     const chosen = (t: Tab) => {
       const id = picked()[t];
@@ -91,8 +94,8 @@ export default function ScreenSharePicker() {
           </div>
           <Show when={step() === "source"} fallback={
             <div class="share-quality">
-              {options("分辨率", RESOLUTIONS, res, setRes)}
-              {options("帧率", FRAME_RATES, fps, setFps)}
+              {options("分辨率", resolutionsFor(plat()), res, setRes)}
+              {options("帧率", frameRatesFor(plat()), fps, setFps)}
             </div>
           }>
             <div class="share-tabs" role="tablist">

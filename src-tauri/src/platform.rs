@@ -1,4 +1,6 @@
 mod kook;
+mod oopz;
+pub mod types;
 
 use std::path::PathBuf;
 #[cfg(windows)]
@@ -6,7 +8,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::AppHandle;
+
+pub use types::{
+    Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser, EmojiItem,
+    EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, History, LiveInfo, Member, MemberPage,
+    MessageContext, MessageLocation, Overwrite, Page, ReadyKind, Role, UserOverwrite, VoiceUser,
+};
 
 use crate::audio::denoise::Mode;
 use crate::commands::AppState;
@@ -32,10 +41,7 @@ pub enum MuteKind {
 }
 
 impl MuteKind {
-    /// # Errors
-    ///
-    /// 类型字符串无法识别时返回错误。
-    pub fn parse(kind: &str) -> AppResult<Self> {
+    pub(crate) fn parse(kind: &str) -> AppResult<Self> {
         match kind {
             "mute" => Ok(Self::Mute),
             "deafen" => Ok(Self::Deafen),
@@ -60,8 +66,11 @@ pub struct PreparedShare {
 #[cfg(windows)]
 pub struct PreparedWatch {
     pub user_id: String,
+    pub vendor: Option<Vendor>,
     pub signaling: Arc<dyn ShareSignaling>,
 }
+
+pub(crate) type UploadProgress = Box<dyn Fn(u64, u64) + Send + Sync>;
 
 pub(crate) trait VoiceStarter: Send {
     fn still_valid(&self, state: &Mutex<AppState>) -> AppResult<()>;
@@ -86,6 +95,175 @@ pub(crate) type AccountGuard = Box<dyn AccountGuardCheck>;
 
 #[async_trait::async_trait]
 pub(crate) trait PlatformBackend: Send + Sync {
+    async fn me(&self, state: &Mutex<AppState>) -> AppResult<Value>;
+
+    async fn guilds(&self, state: &Mutex<AppState>) -> AppResult<Value>;
+
+    async fn guild_folders(&self, state: &Mutex<AppState>) -> AppResult<Value>;
+
+    async fn channels(&self, state: &Mutex<AppState>, guild_id: &str) -> AppResult<Vec<Channel>>;
+
+    async fn channel_guild(&self, state: &Mutex<AppState>, channel_id: &str) -> AppResult<String>;
+
+    async fn guild_access(&self, state: &Mutex<AppState>, guild_id: &str)
+    -> AppResult<GuildAccess>;
+
+    async fn members(
+        &self,
+        state: &Mutex<AppState>,
+        guild_id: &str,
+        channel_id: Option<&str>,
+        page: u32,
+    ) -> AppResult<MemberPage>;
+
+    async fn subscribe_members(
+        &self,
+        state: &Mutex<AppState>,
+        channel_id: &str,
+        start: i64,
+        end: i64,
+    ) -> AppResult<()>;
+
+    async fn activate_guild(&self, state: &Mutex<AppState>, guild_id: &str) -> AppResult<Value>;
+
+    async fn emojis(&self, state: &Mutex<AppState>) -> AppResult<EmojiSet>;
+
+    async fn messages(
+        &self,
+        state: &Mutex<AppState>,
+        channel_id: &str,
+        before: Option<&str>,
+        guild_id: Option<&str>,
+    ) -> AppResult<History>;
+
+    async fn messages_after(
+        &self,
+        state: &Mutex<AppState>,
+        channel_id: &str,
+        after: &str,
+        guild_id: Option<&str>,
+    ) -> AppResult<History>;
+
+    async fn locate_message(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+    ) -> AppResult<Option<MessageLocation>>;
+
+    async fn send_message(
+        &self,
+        state: &Mutex<AppState>,
+        channel_id: &str,
+        kind: u8,
+        content: &str,
+        quote: Option<&str>,
+        guild_id: Option<&str>,
+    ) -> AppResult<Value>;
+
+    async fn update_message(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        content: &str,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn delete_message(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn reaction(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        emoji: &str,
+        add: bool,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn mark_read(
+        &self,
+        state: &Mutex<AppState>,
+        channel_id: &str,
+        msg_id: &str,
+        time: i64,
+        guild_id: Option<&str>,
+    ) -> AppResult<Value>;
+
+    async fn unread(
+        &self,
+        state: &Mutex<AppState>,
+        guild_ids: Option<&[String]>,
+    ) -> AppResult<Vec<ChannelUnread>>;
+
+    async fn conversations(&self, state: &Mutex<AppState>) -> AppResult<Value>;
+
+    async fn dm_chats(&self, state: &Mutex<AppState>, page: u32) -> AppResult<DmPage>;
+
+    async fn open_dm(&self, state: &Mutex<AppState>, user_id: &str) -> AppResult<DmChat>;
+
+    async fn dm_messages(
+        &self,
+        state: &Mutex<AppState>,
+        chat_code: &str,
+        before: Option<&str>,
+    ) -> AppResult<History>;
+
+    async fn mark_dm_read(
+        &self,
+        state: &Mutex<AppState>,
+        chat_code: &str,
+        msg_id: &str,
+        time: i64,
+    ) -> AppResult<()>;
+
+    async fn send_direct(
+        &self,
+        state: &Mutex<AppState>,
+        user_id: &str,
+        kind: u8,
+        content: &str,
+        quote: Option<&str>,
+        chat_code: Option<&str>,
+    ) -> AppResult<DmSent>;
+
+    async fn update_dm_message(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        content: &str,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn delete_dm_message(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn dm_reaction(
+        &self,
+        state: &Mutex<AppState>,
+        msg_id: &str,
+        emoji: &str,
+        add: bool,
+        ctx: &MessageContext,
+    ) -> AppResult<()>;
+
+    async fn upload(
+        &self,
+        state: &Mutex<AppState>,
+        name: String,
+        bytes: Vec<u8>,
+        progress: UploadProgress,
+    ) -> AppResult<Asset>;
+
+    async fn start_gateway(&self, app: AppHandle, state: &Mutex<AppState>) -> AppResult<()>;
+
     async fn golive_allowed(&self, state: &Mutex<AppState>) -> AppResult<bool>;
 
     async fn prepare_voice_join(
@@ -130,6 +308,7 @@ pub(crate) trait PlatformBackend: Send + Sync {
         state: &Mutex<AppState>,
         channel_id: &str,
         user_id: &str,
+        guild_id: Option<&str>,
     ) -> AppResult<()>;
 
     async fn voice_move(
@@ -137,6 +316,8 @@ pub(crate) trait PlatformBackend: Send + Sync {
         state: &Mutex<AppState>,
         channel_id: &str,
         user_id: &str,
+        from_channel_id: Option<&str>,
+        guild_id: Option<&str>,
     ) -> AppResult<()>;
 
     async fn guild_kick(
@@ -158,123 +339,12 @@ pub(crate) trait PlatformBackend: Send + Sync {
     async fn item_sound_file(&self, item: u64) -> AppResult<Option<PathBuf>>;
 }
 
-fn oopz_unavailable() -> AppError {
+pub(super) fn oopz_unavailable() -> AppError {
     AppError::Other(OOPZ_UNAVAILABLE.into())
 }
 
-struct OopzBackend;
-
-#[async_trait::async_trait]
-impl PlatformBackend for OopzBackend {
-    async fn golive_allowed(&self, _state: &Mutex<AppState>) -> AppResult<bool> {
-        Err(oopz_unavailable())
-    }
-
-    async fn prepare_voice_join(
-        &self,
-        _state: &Mutex<AppState>,
-        _channel_id: &str,
-    ) -> AppResult<PreparedVoice> {
-        Err(oopz_unavailable())
-    }
-
-    fn capture_account_guard(&self, _state: &Mutex<AppState>) -> AppResult<AccountGuard> {
-        Err(oopz_unavailable())
-    }
-
-    fn prefetch_denoise_license(&self, _state: &Mutex<AppState>, _mode: Mode) {}
-
-    async fn ensure_denoise_license(&self, _state: &Mutex<AppState>, mode: Mode) -> AppResult<()> {
-        if mode == Mode::Rnnoise {
-            return Ok(());
-        }
-        Err(oopz_unavailable())
-    }
-
-    #[cfg(windows)]
-    async fn prepare_share(
-        &self,
-        _state: &Mutex<AppState>,
-        _channel_id: &str,
-    ) -> AppResult<PreparedShare> {
-        Err(oopz_unavailable())
-    }
-
-    #[cfg(windows)]
-    async fn prepare_watch(
-        &self,
-        _state: &Mutex<AppState>,
-        _channel_id: &str,
-    ) -> AppResult<PreparedWatch> {
-        Err(oopz_unavailable())
-    }
-
-    async fn guild_mute(
-        &self,
-        _state: &Mutex<AppState>,
-        _guild_id: &str,
-        _user_id: &str,
-        _kind: MuteKind,
-        _on: bool,
-    ) -> AppResult<()> {
-        Err(oopz_unavailable())
-    }
-
-    async fn guild_mutes(
-        &self,
-        _state: &Mutex<AppState>,
-        _guild_id: &str,
-    ) -> AppResult<GuildMutes> {
-        Err(oopz_unavailable())
-    }
-
-    async fn voice_kick(
-        &self,
-        _state: &Mutex<AppState>,
-        _channel_id: &str,
-        _user_id: &str,
-    ) -> AppResult<()> {
-        Err(oopz_unavailable())
-    }
-
-    async fn voice_move(
-        &self,
-        _state: &Mutex<AppState>,
-        _channel_id: &str,
-        _user_id: &str,
-    ) -> AppResult<()> {
-        Err(oopz_unavailable())
-    }
-
-    async fn guild_kick(
-        &self,
-        _state: &Mutex<AppState>,
-        _guild_id: &str,
-        _user_id: &str,
-    ) -> AppResult<()> {
-        Err(oopz_unavailable())
-    }
-
-    async fn guild_ban(
-        &self,
-        _state: &Mutex<AppState>,
-        _guild_id: &str,
-        _user_id: &str,
-    ) -> AppResult<()> {
-        Err(oopz_unavailable())
-    }
-
-    fn system_sound_file(&self, name: &str) -> Option<PathBuf> {
-        crate::audio::effect::system_file(name)
-    }
-
-    async fn item_sound_file(&self, _item: u64) -> AppResult<Option<PathBuf>> {
-        Ok(None)
-    }
-}
-
 static KOOK: kook::KookBackend = kook::KookBackend;
-static OOPZ: OopzBackend = OopzBackend;
+static OOPZ: oopz::OopzBackend = oopz::OopzBackend;
 
 impl Platform {
     #[must_use]
@@ -322,26 +392,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oopz_backend_dispatches_placeholders_and_allows_rnnoise() {
+    async fn oopz_backend_checks_login_and_degrades_unsupported_actions() {
         let state = Mutex::new(AppState::default());
         let b = Platform::Oopz.backend();
 
-        assert_eq!(
-            b.golive_allowed(&state).await.unwrap_err().to_string(),
-            OOPZ_UNAVAILABLE
-        );
-        assert_eq!(
-            b.prepare_voice_join(&state, "c")
-                .await
-                .err()
-                .unwrap()
-                .to_string(),
-            OOPZ_UNAVAILABLE
-        );
-        assert_eq!(
-            b.capture_account_guard(&state).err().unwrap().to_string(),
-            OOPZ_UNAVAILABLE
-        );
+        assert!(matches!(
+            b.golive_allowed(&state).await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.prepare_voice_join(&state, "c").await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.capture_account_guard(&state),
+            Err(AppError::NotLoggedIn)
+        ));
         b.prefetch_denoise_license(&state, Mode::Kook);
         b.ensure_denoise_license(&state, Mode::Rnnoise)
             .await
@@ -355,58 +421,48 @@ mod tests {
         );
         #[cfg(windows)]
         {
-            assert_eq!(
-                b.prepare_share(&state, "c")
-                    .await
-                    .err()
-                    .unwrap()
-                    .to_string(),
-                OOPZ_UNAVAILABLE
-            );
-            assert_eq!(
-                b.prepare_watch(&state, "c")
-                    .await
-                    .err()
-                    .unwrap()
-                    .to_string(),
-                OOPZ_UNAVAILABLE
-            );
+            assert!(matches!(
+                b.prepare_share(&state, "c").await,
+                Err(AppError::NotLoggedIn)
+            ));
+            assert!(matches!(
+                b.prepare_watch(&state, "c").await,
+                Err(AppError::NotLoggedIn)
+            ));
         }
         assert_eq!(
-            b.guild_mute(&state, "g", "u", MuteKind::Mute, true)
+            b.guild_mute(&state, "g", "u", MuteKind::Deafen, true)
                 .await
                 .unwrap_err()
                 .to_string(),
-            OOPZ_UNAVAILABLE
+            "OOPZ 暂不支持服务端关闭听筒"
         );
-        assert_eq!(
-            b.guild_mutes(&state, "g").await.unwrap_err().to_string(),
-            OOPZ_UNAVAILABLE
-        );
-        assert_eq!(
-            b.voice_kick(&state, "c", "u")
-                .await
-                .unwrap_err()
-                .to_string(),
-            OOPZ_UNAVAILABLE
-        );
-        assert_eq!(
-            b.voice_move(&state, "c", "u")
-                .await
-                .unwrap_err()
-                .to_string(),
-            OOPZ_UNAVAILABLE
-        );
+        assert!(matches!(
+            b.guild_mute(&state, "g", "u", MuteKind::Mute, true).await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.guild_mutes(&state, "g").await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.voice_kick(&state, "c", "u", None).await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.voice_move(&state, "c", "u", None, None).await,
+            Err(AppError::NotLoggedIn)
+        ));
         assert_eq!(
             b.guild_kick(&state, "g", "u")
                 .await
                 .unwrap_err()
                 .to_string(),
-            OOPZ_UNAVAILABLE
+            "OOPZ 暂不支持踢出服务器"
         );
         assert_eq!(
             b.guild_ban(&state, "g", "u").await.unwrap_err().to_string(),
-            OOPZ_UNAVAILABLE
+            "OOPZ 暂不支持封禁成员"
         );
         assert_eq!(b.item_sound_file(10148).await.unwrap(), None);
         assert_eq!(
@@ -459,11 +515,11 @@ mod tests {
             Err(AppError::NotLoggedIn)
         ));
         assert!(matches!(
-            b.voice_kick(&state, "c", "u").await,
+            b.voice_kick(&state, "c", "u", None).await,
             Err(AppError::NotLoggedIn)
         ));
         assert!(matches!(
-            b.voice_move(&state, "c", "u").await,
+            b.voice_move(&state, "c", "u", None, None).await,
             Err(AppError::NotLoggedIn)
         ));
         assert!(matches!(

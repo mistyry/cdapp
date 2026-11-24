@@ -1,10 +1,15 @@
 import type { GuildAccess, Overwrite, UserOverwrite } from "../lib/perms";
-import type { LiveInfo, MemberDto } from "../lib/api";
+import type { LiveInfo, MemberDto, Platform } from "../lib/api";
 import type { Attachment } from "../lib/content";
-export type User = { id: string; name: string; tag?: string; avatar?: string; color?: string; online: boolean; activity?: string };
+export type { Platform };
+export type User = {
+  id: string; name: string; tag?: string; avatar?: string; color?: string;
+  online: boolean; activity?: string; pid?: string; commonId?: string;
+};
 export type VoiceUser = User & { live?: LiveInfo };
 export type Channel = {
-  id: string; name: string; type: "text" | "voice" | "unknown"; radio?: boolean;
+  id: string; name: string; type: "text" | "voice" | "unknown"; radio?: boolean; article?: boolean;
+  home?: boolean; temp?: boolean; secret?: boolean; rawKind?: string;
   preview?: string; limit?: number;
   users?: VoiceUser[];
   overwrites?: Overwrite[]; userOverwrites?: UserOverwrite[];
@@ -19,7 +24,7 @@ export type MemberList = {
   loading: boolean; failed: boolean;
 };
 export type Group = { id: string; name: string; loose?: boolean; channels: Channel[] };
-export type Guild = { id: string; name: string; icon?: string; groups: Group[]; loaded?: boolean; failed?: boolean; liveCount?: number };
+export type Guild = { id: string; name: string; icon?: string; platform?: Platform; groups: Group[]; loaded?: boolean; failed?: boolean; liveCount?: number };
 export type Quote = { id?: string; authorId?: string; author: string; type: number; content: string; text: string; gone?: boolean };
 export type Reaction = { id: string; name: string; count: number; me: boolean; users: Record<string, boolean> };
 export type Message = {
@@ -27,6 +32,7 @@ export type Message = {
   type: number; content: string; quote?: Quote; attachment?: Attachment;
   name?: string; avatar?: string; system?: boolean;
   updatedAt?: number; reactions?: Reaction[]; pending?: "editing" | "deleting";
+  platform?: Platform; guildId?: string; rawTimestamp?: string; oopzAttachments?: unknown[];
 };
 
 export type OutgoingFile = { name: string; size: number; image: boolean; url?: string; uploadId?: string; sent: number };

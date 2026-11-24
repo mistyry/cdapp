@@ -1,4 +1,9 @@
 pub(crate) mod api;
 pub(crate) mod auth;
+pub(crate) mod cache;
 pub(crate) mod captcha;
 pub(crate) mod crypto;
+pub(crate) mod gateway;
+#[cfg(windows)]
+pub(crate) mod share;
+pub(crate) mod voice;

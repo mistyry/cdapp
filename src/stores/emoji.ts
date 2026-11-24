@@ -21,20 +21,23 @@ const initial = () => ({
 
 export const [emoji, setEmoji] = createStore(initial());
 
-let loadedGen = -1;
+let loadedGen = "";
 let inflight: Promise<void> | null = null;
 
+const emojiKeyGen = () => `${accountGen()}:${session.oopz?.uid ?? ""}`;
+const emojiOwner = () => session.me?.id ?? session.oopz?.uid ?? "";
+
 function syncAccount() {
-  const gen = accountGen();
+  const gen = emojiKeyGen();
   if (gen === loadedGen) return;
   loadedGen = gen;
   inflight = null;
   setEmoji(initial());
-  const me = session.me?.id ?? "";
+  const me = emojiOwner();
   setEmoji({ recent: [], recentOwner: me });
   if (!me) return;
   void readAccount(me, "emojiRecent", { initial: true }).then((v) => {
-    if (gen !== accountGen()) return;
+    if (gen !== emojiKeyGen()) return;
     const stored = parseRecent(v == null ? null : JSON.stringify(v));
     const cur = emoji.recent;
     setEmoji("recent", cur.reduceRight((acc, p) => pushRecent(acc, p), stored));
@@ -45,38 +48,41 @@ function syncAccount() {
 export function ensureEmojis(force = false): Promise<void> {
   syncAccount();
   if (emoji.unicodeStatus === "idle" || (force && emoji.unicodeStatus === "failed")) {
-    const gen = accountGen();
+    const gen = emojiKeyGen();
     setEmoji("unicodeStatus", "loading");
     loadUnicode().then(
-      (list) => gen === accountGen() && setEmoji({ unicode: list, unicodeStatus: "ready" }),
-      () => gen === accountGen() && setEmoji("unicodeStatus", "failed"),
+      (list) => gen === emojiKeyGen() && setEmoji({ unicode: list, unicodeStatus: "ready" }),
+      () => gen === emojiKeyGen() && setEmoji("unicodeStatus", "failed"),
     );
   }
-  if (!session.me) return Promise.resolve();
+  if (!session.me) {
+    if (session.oopz) setEmoji({ status: "ready", error: "" });
+    return Promise.resolve();
+  }
   if (inflight || emoji.status === "ready" || (emoji.status === "failed" && !force)) return inflight ?? Promise.resolve();
-  const gen = accountGen();
+  const gen = emojiKeyGen();
   setEmoji({ status: "loading", error: "" });
-  inflight = api.emojis().then(
+  inflight = api.emojis(session.oopz ? "kook" : undefined).then(
     (r) => {
-      if (gen !== accountGen()) return;
+      if (gen !== emojiKeyGen()) return;
       setEmoji({
         status: "ready", personalFailed: r.personalFailed, personal: r.personal, joined: r.joined,
         guilds: r.guilds.map((g) => ({ guildId: g.guildId, name: g.name, icon: g.icon, items: g.items })),
       });
     },
     (e) => {
-      if (gen !== accountGen()) return;
+      if (gen !== emojiKeyGen()) return;
       setEmoji({ status: "failed", error: errorText(e) });
     },
   ).finally(() => {
-    if (gen === accountGen()) inflight = null;
+    if (gen === emojiKeyGen()) inflight = null;
   });
   return inflight;
 }
 
 export function noteRecent(p: Pick) {
   syncAccount();
-  const me = session.me?.id;
+  const me = emojiOwner();
   if (!me || emoji.recentOwner !== me) return;
   const next = pushRecent(emoji.recent, p);
   setEmoji("recent", next);

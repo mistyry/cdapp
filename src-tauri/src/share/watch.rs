@@ -500,14 +500,16 @@ async fn watch_once(
             return Watch::own(vendor, sink).map_err(|e| AppError::Other(e.to_string()));
         };
         let v = c.credentials;
+        let rtc_uid = c.rtc_user_id.as_deref().unwrap_or(&r.user_id);
+        let rtc_liver = c.rtc_liver.as_deref().unwrap_or(&r.liver);
         Watch::start(
             vendor,
             &WatchParams {
                 app_id: &v.app_id,
                 room: &v.channel_name,
-                uid: &r.user_id,
+                uid: rtc_uid,
                 token: &v.token,
-                liver: &r.liver,
+                liver: rtc_liver,
                 volume: level,
             },
             sink,
@@ -1125,6 +1127,8 @@ mod tests {
                     channel_name: "room".into(),
                     token: "watch-tok".into(),
                 },
+                rtc_user_id: None,
+                rtc_liver: None,
             })
         }
 

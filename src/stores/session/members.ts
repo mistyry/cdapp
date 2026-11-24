@@ -1,6 +1,6 @@
 import { api, type MemberDto, type Raw } from "../../lib/api";
 import { ui } from "../ui";
-import { session, sessionUp, setSession, st } from "./state";
+import { guildPlatform, platformGen, scopedPlatform, session, sessionUp, setSession, st } from "./state";
 
 export const MEMBER_REFRESH_PAGES = 4;
 export const memberKey = (guildId: string, channelId: string) => `${guildId}/${channelId}`;
@@ -8,7 +8,7 @@ export const memberKey = (guildId: string, channelId: string) => `${guildId}/${c
 let subscribed: string | null = null;
 export function subscribeMembers() {
   const m = session.members;
-  const want = m && sessionUp() && m.items.length ? m.channelId : null;
+  const want = m && guildPlatform(m.guildId) === "kook" && sessionUp("kook") && m.items.length ? m.channelId : null;
   const gen = st.account;
   if (subscribed && subscribed !== want) {
     const old = subscribed;
@@ -76,15 +76,16 @@ export async function refreshMembers(): Promise<void> {
   if (!cur) return;
   const { key, guildId, channelId } = cur;
   const pages = Math.min(Math.max(cur.page, 1), MEMBER_REFRESH_PAGES);
-  const gen = st.account;
+  const platform = guildPlatform(guildId);
+  const gen = platformGen(platform);
   const my = ++memberSeq;
-  const stale = () => gen !== st.account || my !== memberSeq || session.members?.key !== key;
+  const stale = () => gen !== platformGen(platform) || my !== memberSeq || session.members?.key !== key;
   setSession("members", { loading: true, failed: false });
   const items: MemberDto[] = [];
   let last;
   try {
     for (let p = 1; p <= pages; p++) {
-      last = await api.members(guildId, channelId, p);
+      last = await api.members(guildId, channelId, p, scopedPlatform(platform));
       if (stale()) return;
       items.push(...last.items);
       if (p >= last.pageTotal || !last.items.length) break;
@@ -112,12 +113,13 @@ export async function loadMoreMembers(): Promise<void> {
   if (!cur || cur.loading || cur.failed || cur.page >= cur.pageTotal) return;
   const { key, guildId, channelId } = cur;
   const next = cur.page + 1;
-  const gen = st.account;
+  const platform = guildPlatform(guildId);
+  const gen = platformGen(platform);
   const my = ++memberSeq;
-  const stale = () => gen !== st.account || my !== memberSeq || session.members?.key !== key;
+  const stale = () => gen !== platformGen(platform) || my !== memberSeq || session.members?.key !== key;
   setSession("members", "loading", true);
   try {
-    const r = await api.members(guildId, channelId, next);
+    const r = await api.members(guildId, channelId, next, scopedPlatform(platform));
     if (stale()) return;
     setSession("members", (m) => m && {
       ...m, items: dedupeMembers([...m.items, ...r.items]), page: r.items.length ? next : m.pageTotal,

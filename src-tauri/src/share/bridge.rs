@@ -67,6 +67,7 @@ const ERR_TOKEN: i32 = -14;
 const ERR_AUDIO: i32 = -15;
 const ERR_SUBSCRIBE: i32 = -16;
 const ERR_VOLUME: i32 = -17;
+const ERR_DATA_STREAM: i32 = -18;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum BridgeError {
@@ -98,6 +99,8 @@ pub enum BridgeError {
     Subscribe(i32),
     #[error("调整屏幕共享音量失败：{0}")]
     Volume(i32),
+    #[error("发送信令数据流失败：{0}")]
+    DataStream(i32),
     #[error("参数包含空字符")]
     Nul,
     #[error("屏幕共享组件返回未知错误 {0}")]
@@ -121,6 +124,7 @@ fn check(rc: i32, extra: i32) -> Result<(), BridgeError> {
         ERR_AUDIO => Err(BridgeError::Audio(extra)),
         ERR_SUBSCRIBE => Err(BridgeError::Subscribe(extra)),
         ERR_VOLUME => Err(BridgeError::Volume(extra)),
+        ERR_DATA_STREAM => Err(BridgeError::DataStream(extra)),
         other => Err(BridgeError::Unknown(other)),
     }
 }
