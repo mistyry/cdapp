@@ -696,7 +696,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "bytes",
- "cc",
+ "cdapp-rtc-bridge",
  "cpal",
  "flate2",
  "futures-util",
@@ -734,6 +734,13 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "zip",
+]
+
+[[package]]
+name = "cdapp-rtc-bridge"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

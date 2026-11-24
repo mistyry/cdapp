@@ -2,68 +2,12 @@ use std::ffi::CStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use cdapp_rtc_bridge::RawSource;
+use cdapp_rtc_bridge::volc::ffi;
+
 use super::{BridgeError, Source, SourceKind, check, cstr, int, text};
 
-pub(super) mod ffi {
-    use super::super::{EventFn, FrameFn, RawLive, RawSource, RawWatch};
-    use std::ffi::{c_char, c_void};
-    unsafe extern "C" {
-        pub fn volc_start() -> i32;
-        pub fn volc_stop();
-        pub fn volc_load(dir: *const u16, win32_error: *mut u32) -> i32;
-        pub fn volc_version() -> *const c_char;
-        pub fn volc_log(dir: *const c_char) -> i32;
-        pub fn volc_sources(out: *mut RawSource, cap: i32) -> i32;
-        pub fn volc_thumbnail(
-            kind: i32,
-            id: u64,
-            max_w: i32,
-            max_h: i32,
-            out: *mut u8,
-            w: *mut i32,
-            h: *mut i32,
-        ) -> i32;
-        pub fn volc_preview_open() -> i32;
-        pub fn volc_preview_close();
-        pub fn volc_live_start(
-            live: *const RawLive,
-            cb: EventFn,
-            user: *mut c_void,
-            sdk_rc: *mut i32,
-        ) -> i32;
-        pub fn volc_publish(sdk_rc: *mut i32) -> i32;
-        pub fn volc_encoder(
-            width: i32,
-            height: i32,
-            frame_rate: i32,
-            max_kbps: i32,
-            sdk_rc: *mut i32,
-        ) -> i32;
-        pub fn volc_token(token: *const c_char, sdk_rc: *mut i32) -> i32;
-        pub fn volc_pause(paused: i32, sdk_rc: *mut i32) -> i32;
-        pub fn volc_live_stop();
-        pub fn volc_push_audio(pcm: *const i16, frames: i32, sdk_rc: *mut i32) -> i32;
-        pub fn volc_watch_start(
-            watch: *const RawWatch,
-            cb: EventFn,
-            frame: FrameFn,
-            user: *mut c_void,
-            sdk_rc: *mut i32,
-        ) -> i32;
-        pub fn volc_watch_subscribe(sdk_rc: *mut i32) -> i32;
-        pub fn volc_watch_key_frame(sdk_rc: *mut i32) -> i32;
-        pub fn volc_watch_token(token: *const c_char, sdk_rc: *mut i32) -> i32;
-        pub fn volc_watch_volume(volume: i32, sdk_rc: *mut i32) -> i32;
-        pub fn volc_watch_stop();
-        pub fn volc_own_start(cb: EventFn, frame: FrameFn, user: *mut c_void) -> i32;
-        pub fn volc_own_key_frame(sdk_rc: *mut i32) -> i32;
-        pub fn volc_own_stop();
-    }
-}
-
-/// # Errors
-///
-/// 线程创建失败。
+#[allow(clippy::missing_errors_doc)]
 pub fn start() -> Result<(), BridgeError> {
     check(unsafe { ffi::volc_start() }, 0)
 }
@@ -72,9 +16,7 @@ pub fn stop() {
     unsafe { ffi::volc_stop() }
 }
 
-/// # Errors
-///
-/// 线程未启动，或 DLL 加载失败。
+#[allow(clippy::missing_errors_doc)]
 pub fn load(dir: &Path) -> Result<(), BridgeError> {
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut win32 = 0u32;
@@ -89,21 +31,17 @@ pub fn version() -> String {
         .into_owned()
 }
 
-/// # Errors
-///
-/// 线程未启动或路径包含空字符。
+#[allow(clippy::missing_errors_doc)]
 pub fn log(dir: &Path) -> Result<(), BridgeError> {
     let s = cstr(&dir.to_string_lossy())?;
     check(unsafe { ffi::volc_log(s.as_ptr()) }, 0)
 }
 
-/// # Errors
-///
-/// 线程未启动或引擎创建失败。
+#[allow(clippy::missing_errors_doc)]
 pub fn sources() -> Result<Vec<Source>, BridgeError> {
     let mut cap = 64usize;
     loop {
-        let mut buf: Vec<super::RawSource> = Vec::with_capacity(cap);
+        let mut buf: Vec<RawSource> = Vec::with_capacity(cap);
         let total =
             unsafe { ffi::volc_sources(buf.as_mut_ptr(), i32::try_from(cap).unwrap_or(i32::MAX)) };
         if total < 0 {
@@ -138,9 +76,7 @@ pub fn sources() -> Result<Vec<Source>, BridgeError> {
     }
 }
 
-/// # Errors
-///
-/// 线程未启动、源已不存在或像素格式不支持。
+#[allow(clippy::missing_errors_doc)]
 pub fn thumbnail(
     kind: SourceKind,
     id: u64,
@@ -166,9 +102,7 @@ pub fn thumbnail(
     Ok((w, h, buf))
 }
 
-/// # Errors
-///
-/// 线程未启动或引擎创建失败。
+#[allow(clippy::missing_errors_doc)]
 pub fn preview_open() -> Result<(), BridgeError> {
     check(unsafe { ffi::volc_preview_open() }, 0)
 }

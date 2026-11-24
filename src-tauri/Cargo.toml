@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "crates/rtc-bridge"]
+
 [package]
 name = "cdapp"
 version = "0.1.0"
@@ -9,11 +12,10 @@ license = "GPL-3.0-only"
 
 [lib]
 name = "cdapp_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -55,6 +57,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKSnapshotConfiguration", "WKWebView"] }
 
 [target.'cfg(windows)'.dependencies]
+cdapp-rtc-bridge = { path = "crates/rtc-bridge" }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Threading"] }
 windows-core = "0.62"
 png = "0.18"
@@ -62,6 +65,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 handy-keys = "0.3.5"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1
