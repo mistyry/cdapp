@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { closeParens, inline, parse, safeUrl, toPlain, MAX_PARSE, type Names } from "../kmarkdown";
+import { closeParens, inline, isJumboKmd, parse, parsePhrase, safeUrl, toPlain, MAX_PARSE, type Names } from "../kmarkdown";
 
 const names: Names = { user: (id) => ({ u1: "小明", u2: "小明" } as Record<string, string>)[id], role: (id) => (id === "7" ? "管理" : undefined), channel: (id) => (id === "c1" ? "闲聊" : undefined) };
 
@@ -114,4 +114,97 @@ test("文件卡片解析为 file 部分，非 http 地址不可点击", async ()
   expect(c[0].parts[0]).toEqual({ t: "file", name: "a.zip", url: "https://x/a.zip", size: 10 });
   const bad = parseCards(JSON.stringify([{ modules: [{ type: "file", title: "b", src: "javascript:x" }] }]))!;
   expect(bad[0].parts[0]).toMatchObject({ t: "file", url: null });
+});
+
+test("支持 font 主题、块级分隔线、粗斜体、尾随空格加粗与 OOPZ 图文贴纸标记", () => {
+  expect(inline("🗺 (font)大逃杀(font)[success]")).toEqual([
+    { t: "text", v: "🗺 " },
+    { t: "font", theme: "success", c: [{ t: "text", v: "大逃杀" }] },
+  ]);
+  expect(inline("(font)**重要**(font)[danger]")).toEqual([
+    { t: "font", theme: "danger", c: [{ t: "b", c: [{ t: "text", v: "重要" }] }] },
+  ]);
+  expect(inline("(font)未知(font)[unknown]")).toEqual([{ t: "text", v: "未知" }]);
+  expect(inline("(font)坏(font)[red;color:blue]")).toEqual([{ t: "text", v: "(font)坏(font)[red;color:blue]" }]);
+  expect(toPlain(parse("🗺 (font)大逃杀(font)[success]"), names)).toBe("🗺 大逃杀");
+
+  expect(parse("上\n---\n下")).toEqual([
+    { t: "p", c: [{ t: "text", v: "上" }] },
+    { t: "hr" },
+    { t: "p", c: [{ t: "text", v: "下" }] },
+  ]);
+  expect(toPlain(parse("上\n---\n下"), names)).toBe("上 下");
+
+  expect(inline("***2024/2/29***")).toEqual([
+    { t: "b", c: [{ t: "i", c: [{ t: "text", v: "2024/2/29" }] }] },
+  ]);
+  expect(inline("***(ins)~~?~~(ins)***")).toEqual([
+    { t: "b", c: [{ t: "i", c: [{ t: "u", c: [{ t: "s", c: [{ t: "text", v: "?" }] }] }] }] },
+  ]);
+
+  expect(inline("**Message **\n正文")).toEqual([
+    { t: "b", c: [{ t: "text", v: "Message " }] },
+    { t: "br" },
+    { t: "text", v: "正文" },
+  ]);
+  expect(inline("**   **")).toEqual([{ t: "text", v: "**   **" }]);
+
+  expect(inline("![IMAGE](https://a.com/x.png)")).toEqual([
+    { t: "text", v: "!" },
+    { t: "link", href: "https://a.com/x.png", c: [{ t: "text", v: "IMAGE" }] },
+  ]);
+  expect(inline("出拳 ![STICKER]('024')").some((n) => n.t === "sticker")).toBe(false);
+  expect(inline("(font)(font)[danger]")).toEqual([{ t: "text", v: "(font)(font)[danger]" }]);
+  expect(toPlain(parse("---"), names)).toBe("---");
+
+  expect(inline("![IMAGEw708h934](/im/a.webp)\n往外走！", 0, { oopz: true })).toEqual([
+    { t: "img", key: "/im/a.webp", w: 708, h: 934 },
+    { t: "br" },
+    { t: "text", v: "往外走！" },
+  ]);
+  expect(inline("出拳 ![STICKER]('024')", 0, { oopz: true })).toEqual([
+    { t: "text", v: "出拳 " },
+    { t: "sticker", id: "024" },
+  ]);
+  expect(inline(`哈\u{10320f}\u{103209}\u{e001}`, 0, { oopz: true })).toEqual([
+    { t: "text", v: "哈" },
+    { t: "oopz-emj", hex: "10320f", name: "狗头" },
+    { t: "oopz-emj", hex: "103209", name: "表情" },
+    { t: "text", v: "[表情]" },
+  ]);
+  expect(toPlain(parse("![IMAGEw708h934](/im/a.webp)\n往外走！ ![STICKER]('024') \u{103200}", { oopz: true }), names)).toBe("[图片] 往外走！ [贴纸] [无语]");
+});
+
+test("短语内联模式去除块级、链接与剧透交互，并支持禁用单表情放大", () => {
+  expect(isJumboKmd("👍")).toBe(true);
+  expect(isJumboKmd("👍", { jumbo: true })).toBe(true);
+  expect(isJumboKmd("👍", { jumbo: false })).toBe(false);
+  expect(isJumboKmd("(emj)笑(emj)[100/a]", { jumbo: false })).toBe(false);
+  expect(isJumboKmd("👍", { hasMedia: true })).toBe(false);
+
+  const phrase = parsePhrase(
+    "---\n**粗***斜*~~删~~(ins)下(ins)`码`(font)红(font)[danger](emj)赞(emj)[100/a](met)u1(met)[**链**](https://kookapp.cn)(spl)秘(met)u1(met)(spl)",
+    undefined,
+    names,
+  );
+  expect(phrase).toEqual([
+    { t: "text", v: "---" },
+    { t: "text", v: " " },
+    { t: "b", c: [{ t: "text", v: "粗" }] },
+    { t: "i", c: [{ t: "text", v: "斜" }] },
+    { t: "s", c: [{ t: "text", v: "删" }] },
+    { t: "u", c: [{ t: "text", v: "下" }] },
+    { t: "code", v: "码" },
+    { t: "font", theme: "danger", c: [{ t: "text", v: "红" }] },
+    { t: "emj", name: "赞", id: "100/a" },
+    { t: "met", id: "u1" },
+    { t: "b", c: [{ t: "text", v: "链" }] },
+    { t: "text", v: "秘@小明" },
+  ]);
+  const mediaPhrase = parsePhrase("![IMAGEw10h10](/im/a.webp) ![STICKER]('024')", { oopz: true }, names);
+  expect(mediaPhrase).toEqual([
+    { t: "text", v: "[图片]" },
+    { t: "text", v: " " },
+    { t: "text", v: "[贴纸]" },
+  ]);
 });

@@ -88,6 +88,12 @@ fn converts_full_and_sparse_items() {
         ChannelKind::Radio
     );
     assert_eq!(
+        Channel::from_raw(&json!({"id": 9, "type": 4}))
+            .unwrap()
+            .kind,
+        ChannelKind::Article
+    );
+    assert_eq!(
         (c.name.as_str(), c.parent_id, c.level, c.limit),
         ("", None, 0, 0)
     );

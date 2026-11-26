@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::crypto;
 use crate::error::{AppError, AppResult};
 
+pub(crate) use self::message::parse_official_stickers;
 #[cfg(any(windows, test))]
 pub(crate) use self::voice::parse_rtc_binding;
 

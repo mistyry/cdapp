@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import Ellipsis from "lucide-solid/icons/ellipsis";
 import MessageSquare from "lucide-solid/icons/message-square";
@@ -7,92 +7,168 @@ import Reply from "lucide-solid/icons/reply";
 import SmilePlus from "lucide-solid/icons/face-slightly-smiling-plus";
 import Trash2 from "lucide-solid/icons/trash";
 import type { Message, Reaction } from "../../stores/types";
-import { emojiUrl, safeUrl } from "../../lib/kmarkdown";
-import { Kind, isText, label, parseCards, sizeText } from "../../lib/content";
+import { emojiUrl } from "../../lib/kmarkdown";
+import { Kind, isText, label, sizeText, type OopzAttachment } from "../../lib/content";
 import { canDelete, canEdit, canReact, deleteMessage, dmPlatform, editMessage, guildPlatform, isReacting, reactFailed, jumpTo, plainContent, session, toggleReaction } from "../../stores/session";
 import { currentKey, currentMsgKey, setUi } from "../../stores/ui";
 import Avatar from "../common/Avatar";
 import Kmd, { open } from "./Kmd";
+import CardView from "./CardView";
+import EmbedView from "./EmbedView";
+import { AudioPlayer, InteractView, ItemView, Picture, VideoPlayer } from "./MediaView";
 import EmojiPicker from "./EmojiPicker";
-import { reactionOf } from "../../lib/emoji";
+import { decodeReactionEmoji, hasPrivateUse, isValidCustomEmojiId, oopzEmojiUrl, oopzPuaHex, oopzPuaName, reactionOf } from "../../lib/emoji";
+import { extraOopzMediaOf, singleImageMeta } from "../../stores/mediaViewer";
 import { ui } from "../../stores/ui";
 import { titleTop } from "../../stores/window";
 
-function Picture(p: { src: string; alt?: string }) {
-  const [broken, setBroken] = createSignal(false);
-  const url = () => safeUrl(p.src);
+function ExtraOopzItem(p: { att: OopzAttachment; msgId: string; slot: string }) {
+  const kind = () => p.att.attachmentType.toUpperCase();
   return (
-    <Show when={url() && !broken()} fallback={
-      <div class="msg-broken">
-        图片无法显示{p.alt ? `：${p.alt}` : ""}
-        <Show when={url()}>{(u) => <a class="link" href={u()} rel="noopener noreferrer" onClick={(e) => open(e, u())}>打开原图</a>}</Show>
-      </div>
+    <Switch fallback={
+      <Picture
+        src={p.att.url!}
+        alt={p.att.displayName}
+        name={p.att.displayName}
+        size={p.att.fileSize}
+        width={p.att.width}
+        height={p.att.height}
+        sticker={kind() === "STICKER"}
+        msgId={p.msgId}
+        slot={p.slot}
+      />
     }>
-      <img class="msg-image" src={url()!} alt={p.alt ?? ""} loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
-    </Show>
-  );
-}
-
-function Cards(p: { content: string }) {
-  const cards = () => parseCards(p.content);
-  return (
-    <Show when={cards()?.length} fallback={<div class="msg-fallback">[卡片消息]</div>}>
-      <For each={cards()!}>
-        {(c) => (
-          <div class="msg-card">
-            <For each={c.parts}>
-              {(part) => (
-                <Switch>
-                  <Match when={part.t === "image" && part}>{(x) => <Picture src={x().src} alt={x().alt} />}</Match>
-                  <Match when={part.t === "file" && part}>
-                    {(x) => (
-                      <div class="msg-file">
-                        {"[文件] "}
-                        <Show when={x().url} fallback={<span>{x().name || "文件"}</span>}>
-                          {(u) => <a class="link" href={u()} rel="noopener noreferrer" onClick={(e) => open(e, u())}>{x().name || "下载"}</a>}
-                        </Show>
-                        <Show when={x().size}><span class="size">{sizeText(x().size)}</span></Show>
-                      </div>
-                    )}
-                  </Match>
-                  <Match when={part.t === "header" && part}>{(x) => <div class="card-header">{x().v}</div>}</Match>
-                  <Match when={part.t === "text" && part}>{(x) => (x().kmd ? <Kmd text={x().v} /> : <div class="kmd-p">{x().v}</div>)}</Match>
-                </Switch>
-              )}
-            </For>
-            <Show when={c.other || !c.parts.length}><div class="msg-fallback">[卡片消息中有暂不支持显示的内容]</div></Show>
-          </div>
-        )}
-      </For>
-    </Show>
-  );
-}
-
-function Body(p: { msg: Message }) {
-  return (
-    <Switch fallback={<div class="msg-fallback">{label(p.msg.type, p.msg.attachment)}</div>}>
-      <Match when={isText(p.msg.type)}><Kmd text={p.msg.content} /></Match>
-      <Match when={p.msg.type === Kind.IMAGE}><Picture src={p.msg.content} /></Match>
-      <Match when={p.msg.type === Kind.CARD}><Cards content={p.msg.content} /></Match>
-      <Match when={p.msg.attachment?.url}>
-        {(u) => (
-          <div class="msg-file">
-            {label(p.msg.type) + " "}
-            <a class="link" href={u()} rel="noopener noreferrer" onClick={(e) => open(e, u())}>{p.msg.attachment!.name || "下载"}</a>
-            <Show when={p.msg.attachment!.size}><span class="size">{sizeText(p.msg.attachment!.size)}</span></Show>
-          </div>
-        )}
+      <Match when={kind() === "VIDEO"}>
+        <VideoPlayer
+          url={p.att.url}
+          poster={p.att.previewImage}
+          name={p.att.displayName}
+          size={p.att.fileSize}
+          duration={p.att.duration}
+          width={p.att.width}
+          height={p.att.height}
+          msgId={p.msgId}
+          slot={p.slot}
+        />
+      </Match>
+      <Match when={kind() === "AUDIO"}>
+        <AudioPlayer url={p.att.url} name={p.att.displayName} size={p.att.fileSize} duration={p.att.duration} />
+      </Match>
+      <Match when={kind() === "FILE"}>
+        <div class="msg-file">
+          {"[文件] "}
+          <a class="link" href={p.att.url!} rel="noopener noreferrer" target="_blank" onClick={(e) => open(e, p.att.url!)}>
+            {p.att.displayName || "下载"}
+          </a>
+          <Show when={p.att.fileSize}><span class="size">{sizeText(p.att.fileSize!)}</span></Show>
+        </div>
       </Match>
     </Switch>
   );
 }
 
+function Body(p: { msg: Message }) {
+  const extraMedia = () => extraOopzMediaOf(p.msg);
+  const imgMeta = () => singleImageMeta(p.msg);
+  const isOopz = () => p.msg.platform === "oopz";
+  return (
+    <>
+      <Switch fallback={<div class="msg-fallback">{label(p.msg.type, p.msg.attachment, p.msg.sticker)}</div>}>
+        <Match when={isText(p.msg.type)}>
+          <Show
+            when={p.msg.interactImgs?.length}
+            fallback={
+              <>
+                <Show when={p.msg.content}>
+                  <Kmd text={p.msg.content} attachments={p.msg.oopzAttachments} stickers={p.msg.oopzStickers} oopz={isOopz()} msgId={p.msg.id} />
+                </Show>
+                <For each={extraMedia()}>{(att, idx) => <ExtraOopzItem att={att} msgId={p.msg.id} slot={`extra-${idx()}`} />}</For>
+              </>
+            }
+          >
+            <InteractView imgs={p.msg.interactImgs!} fallback={<Kmd text={p.msg.content} oopz={isOopz()} msgId={p.msg.id} />} />
+          </Show>
+        </Match>
+        <Match when={p.msg.type === Kind.IMAGE}>
+          <Picture
+            src={p.msg.content}
+            alt={imgMeta().alt}
+            name={imgMeta().name}
+            size={imgMeta().size}
+            width={imgMeta().width}
+            height={imgMeta().height}
+            sticker={p.msg.sticker}
+            msgId={p.msg.id}
+            slot="single"
+          />
+        </Match>
+        <Match when={p.msg.type === Kind.CARD}><CardView content={p.msg.content} msgId={p.msg.id} /></Match>
+        <Match when={p.msg.type === Kind.ITEM}><ItemView content={p.msg.content} item={p.msg.item} authorName={p.msg.name} /></Match>
+        <Match when={p.msg.type === Kind.VIDEO}>
+          <VideoPlayer
+            url={p.msg.attachment?.url ?? p.msg.content}
+            poster={p.msg.attachment?.poster}
+            name={p.msg.attachment?.name}
+            size={p.msg.attachment?.size}
+            duration={p.msg.attachment?.duration}
+            width={p.msg.attachment?.width}
+            height={p.msg.attachment?.height}
+            msgId={p.msg.id}
+            slot="video"
+          />
+        </Match>
+        <Match when={p.msg.type === Kind.AUDIO}>
+          <AudioPlayer url={p.msg.attachment?.url ?? p.msg.content} name={p.msg.attachment?.name} size={p.msg.attachment?.size} duration={p.msg.attachment?.duration} />
+        </Match>
+        <Match when={p.msg.attachment?.url}>
+          {(u) => (
+            <div class="msg-file">
+              {label(p.msg.type) + " "}
+              <a class="link" href={u()} rel="noopener noreferrer" target="_blank" onClick={(e) => open(e, u())}>{p.msg.attachment!.name || "下载"}</a>
+              <Show when={p.msg.attachment!.size}><span class="size">{sizeText(p.msg.attachment!.size)}</span></Show>
+            </div>
+          )}
+        </Match>
+      </Switch>
+      <Show when={p.msg.embeds?.length}><EmbedView embeds={p.msg.embeds!} /></Show>
+    </>
+  );
+}
+
+function reactionTip(r: Reaction): string {
+  if (isValidCustomEmojiId(r.id)) return r.name;
+  const decoded = decodeReactionEmoji(r.id);
+  const hex = oopzPuaHex(decoded);
+  if (hex) return oopzPuaName(parseInt(hex, 16));
+  if (hasPrivateUse(decoded)) return "表情";
+  return decodeReactionEmoji(r.name || r.id);
+}
+
 function ReactionIcon(p: { r: Reaction }) {
   const [broken, setBroken] = createSignal(false);
+  createEffect(on(() => p.r.id, () => setBroken(false), { defer: true }));
+  const custom = () => isValidCustomEmojiId(p.r.id);
+  const decoded = () => decodeReactionEmoji(p.r.id);
+  const puaHex = () => (custom() ? null : oopzPuaHex(decoded()));
+  const puaName = () => {
+    const h = puaHex();
+    return h ? oopzPuaName(parseInt(h, 16)) : "";
+  };
   return (
-    <Show when={p.r.id.includes("/") && !broken()} fallback={<span>{p.r.id.includes("/") ? p.r.name : p.r.id}</span>}>
-      <img class="emoji" src={emojiUrl(p.r.id)} alt={p.r.name} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
-    </Show>
+    <Switch fallback={<span>{hasPrivateUse(decoded()) ? "[表情]" : decoded()}</span>}>
+      <Match when={custom()}>
+        <Show when={!broken()} fallback={<span>{p.r.name}</span>}>
+          <img class="emoji" src={emojiUrl(p.r.id)} alt={p.r.name} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+        </Show>
+      </Match>
+      <Match when={puaHex()}>
+        {(hex) => (
+          <Show when={!broken()} fallback={<span>[{puaName()}]</span>}>
+            <img class="emoji" src={oopzEmojiUrl(hex())} alt={puaName()} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+          </Show>
+        )}
+      </Match>
+    </Switch>
   );
 }
 
@@ -114,6 +190,12 @@ function Editor(p: { msg: Message; channelId: string; done: () => void }) {
       <div class="msg-edit-tip"><button onClick={p.done}>取消</button><button onClick={() => void save()}>保存</button></div>
     </div>
   );
+}
+
+function isPlaceholderMsgName(msg: Message): boolean {
+  if (!msg.name || msg.name === "未知用户") return true;
+  if (!msg.avatar && msg.name === "机器人") return true;
+  return !msg.avatar && msg.author.length >= 8 && msg.name === msg.author.slice(0, 8);
 }
 
 export default function MessageItem(p: { msg: Message; first: boolean }) {
@@ -195,14 +277,25 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
   };
   const author = () => {
     const u = session.users[p.msg.author];
-    return { id: p.msg.author, online: u?.online ?? false, color: u?.color, name: p.msg.name || u?.name || "未知用户", avatar: p.msg.avatar ?? u?.avatar };
+    const name = isPlaceholderMsgName(p.msg) ? u?.name || p.msg.name || "未知用户" : p.msg.name || u?.name || "未知用户";
+    return { id: p.msg.author, online: u?.online ?? false, color: u?.color, name, avatar: p.msg.avatar || u?.avatar };
   };
   const plain = () => Boolean(p.msg.system) && ui.target.kind === "channel";
   const reply = () => {
     if (!currentKey()) return;
     setUi("replies", currentKey(), {
-      id: p.msg.id, authorId: p.msg.author, author: author().name, type: p.msg.type, content: p.msg.content,
-      text: plainContent(p.msg.type, p.msg.content, p.msg.attachment),
+      id: p.msg.id,
+      authorId: p.msg.author,
+      author: author().name,
+      type: p.msg.type,
+      content: p.msg.content,
+      text: plainContent(p.msg.type, p.msg.content, p.msg.attachment, p.msg.item, {
+        sticker: p.msg.sticker,
+        oopz: p.msg.platform === "oopz",
+      }),
+      ...(p.msg.sticker ? { sticker: true } : {}),
+      ...(p.msg.item ? { item: p.msg.item } : {}),
+      ...(p.msg.platform ? { platform: p.msg.platform } : {}),
     });
   };
   return (
@@ -216,6 +309,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
           <Avatar user={author()} />
           <div class="msg-infos">
             <span class="msg-name" style={{ color: author().color }}>{author().name}</span>
+            <Show when={p.msg.bot}><span class="bot-tag">机器人</span></Show>
             <span class="msg-time">{p.msg.time}</span>
           </div>
         </Show>
@@ -226,7 +320,18 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
                 <button class={`quote ${q().gone ? "gone" : ""}`} data-tip={q().gone ? "原消息已删除" : "跳转到原消息"} aria-label={q().gone ? "原消息已删除" : "跳转到原消息"}
                   onClick={() => ch() && void jumpTo(ch(), q().id)}>
                   <b>{q().authorId ? session.users[q().authorId!]?.name ?? q().author : q().author}</b>
-                  <span>{q().gone ? "原消息已删除" : isText(q().type) ? plainContent(q().type, q().content) : q().text}</span>
+                  <span>
+                    {q().gone
+                      ? "原消息已删除"
+                      : isText(q().type) || q().type === Kind.ITEM
+                        ? plainContent(q().type, q().content, undefined, q().item, {
+                            sticker: q().sticker,
+                            oopz: (q().platform ?? p.msg.platform) === "oopz",
+                          })
+                        : q().sticker && q().type === Kind.IMAGE
+                          ? "[贴纸]"
+                          : q().text}
+                  </span>
                 </button>
               </div>
             )}
@@ -241,7 +346,7 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
               <For each={p.msg.reactions}>
                 {(r) => (
                   <button class={`reaction ${r.me ? "me" : ""}`} classList={{ sending: isReacting(ch(), p.msg.id, r.id) }}
-                    data-tip={r.name} aria-label={r.name} aria-busy={isReacting(ch(), p.msg.id, r.id)}
+                    data-tip={reactionTip(r)} aria-label={reactionTip(r)} aria-busy={isReacting(ch(), p.msg.id, r.id)}
                     disabled={busy() || !canReact(ch()) || isReacting(ch(), p.msg.id, r.id)} onClick={() => react(r)}>
                     <ReactionIcon r={r} /><span>{r.count}</span>
                   </button>

@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 
 use super::super::cache::{OopzCache, OopzVoiceBusEvent};
-use super::normalize::{normalize_oopz_message, resolve_dm_peer};
+use super::normalize::{
+    build_mention_part, collect_official_stickers, normalize_oopz_cards, normalize_oopz_message,
+    resolve_dm_peer,
+};
 use super::protocol::{
     Frame, int_any, parse_fps_value, parse_resolution_value, str_any, u64_any, unwrap_nested,
 };
@@ -45,7 +48,12 @@ fn handle_chat_frame(
                 "raw_timestamp": norm["raw_timestamp"],
                 "author": norm["author"],
                 "quote": norm["quote"],
-                "attachments": norm["attachments"]
+                "attachments": norm["attachments"],
+                "kmarkdown": norm["kmarkdown"],
+                "oopzAttachments": norm["oopzAttachments"],
+                "oopzStickers": norm["oopzStickers"],
+                "sticker": norm["sticker"],
+                "embeds": norm["embeds"]
             }
         }))];
     }
@@ -66,12 +74,17 @@ fn handle_chat_frame(
             "raw_timestamp": norm["raw_timestamp"],
             "author": norm["author"],
             "quote": norm["quote"],
-            "attachments": norm["attachments"]
+            "attachments": norm["attachments"],
+            "kmarkdown": norm["kmarkdown"],
+            "oopzAttachments": norm["oopzAttachments"],
+            "oopzStickers": norm["oopzStickers"],
+            "sticker": norm["sticker"],
+            "embeds": norm["embeds"]
         }
     }))]
 }
 
-fn handle_edit_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
+fn handle_edit_frame(body: &Value, is_guild: bool, cache: &OopzCache) -> Vec<GatewayEvent> {
     let data = unwrap_nested(body);
     let msg_id = str_any(&data, &["messageId", "serverMessageId"]);
     let channel_id = str_any(&data, &["channel"]);
@@ -84,6 +97,9 @@ fn handle_edit_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
         .or_else(|| data.get("content").and_then(Value::as_str))
         .unwrap_or_default();
     let updated_at = int_any(&data, &["editTime"]);
+    let mention_part = build_mention_part(&data, text, cache);
+    let embeds = normalize_oopz_cards(&data);
+    let (_, _, official_stickers) = collect_official_stickers(text, cache);
     let sys_type = if is_guild {
         "message_updated"
     } else {
@@ -93,8 +109,13 @@ fn handle_edit_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
         "rong_id": msg_id,
         "msg_id": msg_id,
         "content": text,
-        "updated_at": updated_at
+        "updated_at": updated_at,
+        "embeds": embeds,
+        "oopzStickers": Value::Object(official_stickers)
     });
+    if !mention_part.is_empty() {
+        payload["kmarkdown"] = json!({ "mention_part": mention_part });
+    }
     if is_guild {
         payload["channel_id"] = Value::String(channel_id);
     } else {
@@ -324,7 +345,7 @@ pub(super) fn handle_frame(frame: &Frame, self_uid: &str, cache: &OopzCache) -> 
     match frame.event {
         9 => handle_chat_frame(&frame.body, false, self_uid, cache),
         7 => handle_chat_frame(&frame.body, true, self_uid, cache),
-        57 | 56 => handle_edit_frame(&frame.body, frame.event == 57),
+        57 | 56 => handle_edit_frame(&frame.body, frame.event == 57, cache),
         8 | 6 => handle_recall_frame(&frame.body, frame.event == 8),
         32 | 31 => handle_reaction_frame(&frame.body, frame.event == 32),
         19 | 20 => handle_voice_presence(&frame.body, frame.event == 20, cache),

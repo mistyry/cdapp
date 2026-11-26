@@ -21,7 +21,67 @@ export const pickKey = (p: Pick) => (p.kind === "unicode" ? `u:${p.char}` : `c:$
 
 export const reactionOf = (p: Pick) => (p.kind === "unicode" ? { id: p.char, name: p.char } : { id: p.id, name: p.name });
 
+const NUM_ENTITY = /\[#(\d{1,7});\]/g;
+
+export function decodeReactionEmoji(raw: string): string {
+  if (!raw || !raw.includes("[#")) return raw;
+  return raw.replace(NUM_ENTITY, (m, num: string) => {
+    const cp = Number(num);
+    if (!Number.isInteger(cp) || cp < 0x20 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return m;
+    return String.fromCodePoint(cp);
+  });
+}
+
+const OOPZ_PUA_NAMES: Record<number, string> = {
+  0x103200: "无语",
+  0x103201: "皱眉看手机",
+  0x103202: "黑人问号",
+  0x103203: "爱心脸",
+  0x103204: "捂嘴哭",
+  0x103205: "捂脸哭",
+  0x103206: "苦笑",
+  0x103207: "笑喷",
+  0x103208: "捂嘴笑",
+  0x10320a: "叹气",
+  0x10320b: "无语流汗",
+  0x10320c: "疑问",
+  0x10320d: "暗中观察",
+  0x10320e: "捂脸",
+  0x10320f: "狗头",
+};
+
+const EMOJI_HOST = typeof navigator !== "undefined" && /Windows|Android/.test(navigator.userAgent) ? "http://emoji.localhost/" : "emoji://localhost/";
+
+export const isOopzPuaCp = (cp: number) => cp >= 0x103200 && cp <= 0x10320f;
+export const isPrivateUseCp = (cp: number) =>
+  (cp >= 0xe000 && cp <= 0xf8ff) || (cp >= 0xf0000 && cp <= 0xffffd) || (cp >= 0x100000 && cp <= 0x10fffd);
+
+export function oopzPuaName(cp: number): string {
+  return OOPZ_PUA_NAMES[cp] ?? "表情";
+}
+
+export function oopzPuaHex(str: string): string | null {
+  if (!str) return null;
+  const cp = str.codePointAt(0);
+  if (cp === undefined || !isOopzPuaCp(cp)) return null;
+  const len = cp > 0xffff ? 2 : 1;
+  return str.length === len ? cp.toString(16) : null;
+}
+
+export const oopzEmojiUrl = (hex: string) => `${EMOJI_HOST}~oopz/${hex}.png`;
+
+export function hasPrivateUse(str: string): boolean {
+  for (const ch of str) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined && isPrivateUseCp(cp)) return true;
+  }
+  return false;
+}
+
 export type Token = { t: "text"; v: string } | { t: "emj"; name: string; id: string };
+
+const CUSTOM_EMOJI_ID = /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}){1,2}$/;
+export const isValidCustomEmojiId = (id: string) => CUSTOM_EMOJI_ID.test(id);
 
 const EMJ = /\(emj\)([^\n()[\]]{1,64})\(emj\)\[([A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}){1,2})\]/g;
 
@@ -54,12 +114,13 @@ const SegCtor = (Intl as unknown as { Segmenter?: new () => Seg }).Segmenter;
 const segmenter = SegCtor ? new SegCtor() : null;
 const graphemes = (s: string) => (segmenter ? [...segmenter.segment(s)].map((x) => x.segment) : [...s]);
 
-export function singleEmoji(src: string): boolean {
+export function singleEmoji(src: string, opts?: { oopz?: boolean }): boolean {
   const s = src.trim();
   if (!s || s.length > 200) return false;
   const t = tokenize(s);
   if (t.length !== 1) return false;
   if (t[0].t === "emj") return true;
+  if (opts?.oopz !== false && oopzPuaHex(t[0].v)) return true;
   const g = graphemes(t[0].v);
   return g.length === 1 && PICTO.test(g[0]);
 }
@@ -123,7 +184,7 @@ export function parseRecent(raw: string | null): Pick[] {
     if (!Array.isArray(v)) return [];
     return v.filter((x): x is Pick =>
       (x?.kind === "unicode" && typeof x.char === "string" && x.char.length <= 32 && typeof x.name === "string")
-      || (x?.kind === "custom" && typeof x.id === "string" && /^[A-Za-z0-9_-]{1,64}(\/[A-Za-z0-9_-]{1,64}){1,2}$/.test(x.id)
+      || (x?.kind === "custom" && typeof x.id === "string" && isValidCustomEmojiId(x.id)
         && typeof x.name === "string" && typeof x.guildId === "string" && typeof x.animated === "boolean"),
     ).slice(0, RECENT_MAX);
   } catch {

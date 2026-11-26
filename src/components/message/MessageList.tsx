@@ -113,7 +113,10 @@ export default function MessageList(p: Props) {
     setFlash(id);
     setTimeout(() => flash() === id && setFlash(undefined), 2000);
   };
-  createEffect(on(() => p.focus, (f) => f && queueMicrotask(() => scrollTo(f.id)), { defer: true }));
+  createEffect(on(() => p.focus?.seq, () => {
+    const id = p.focus?.id;
+    if (id) queueMicrotask(() => scrollTo(id));
+  }, { defer: true }));
 
   const maybeOlder = () => {
     const h = p.history;

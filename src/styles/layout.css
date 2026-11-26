@@ -2,3 +2,5 @@
 @import "./layout/stage.css";
 @import "./layout/auth.css";
 @import "./layout/panels.css";
+@import "./layout/message.css";
+@import "./layout/viewer.css";

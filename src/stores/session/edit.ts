@@ -2,7 +2,7 @@ import { createStore, produce, reconcile } from "solid-js/store";
 import { api, type Platform, type Raw } from "../../lib/api";
 import { has, Perm } from "../../lib/perms";
 import type { Message } from "../types";
-import { isText } from "../../lib/content";
+import { isText, parseEmbeds, parseOopzStickers } from "../../lib/content";
 import { isUnjoinedKookVoice, permsOf } from "./access";
 import { rememberRefs } from "./convert";
 import { deleted, fetchLogs, held, loading, markQuoteGone } from "./history";
@@ -48,9 +48,18 @@ export function onUpdated(channelId: string, id: string, body: Raw) {
   if (!channelId || !id) return;
   const at = Number(body.updated_at ?? 0) || Date.now();
   rememberRefs(body.kmarkdown);
+  const hasEmbeds = body.embeds !== undefined;
+  const nextEmbeds = hasEmbeds ? parseEmbeds(body.embeds) : undefined;
+  const hasStickers = body.oopzStickers !== undefined;
+  const nextStickers = hasStickers ? parseOopzStickers(body.oopzStickers) : undefined;
   patchMsg(channelId, id, (m) => {
-    m.content = String(body.content ?? "");
+    const nextContent = String(body.content ?? "");
+    const changed = nextContent !== m.content;
+    m.content = nextContent;
     m.updatedAt = at;
+    if (hasEmbeds) m.embeds = nextEmbeds;
+    else if (changed && isText(m.type)) m.embeds = undefined;
+    if (hasStickers) m.oopzStickers = nextStickers;
   });
 }
 
@@ -79,8 +88,16 @@ export function applyReaction(channelId: string, msgId: string, emoji: { id: str
 }
 
 export function canEdit(channelId: string, m: Message): boolean {
-  const me = platformMeId(keyContext(channelId).platform);
-  return Boolean(me) && m.author === me && isText(m.type) && (isDmKey(channelId) || (Boolean(guildOf(channelId)) && !isUnjoinedKookVoice(channelId)));
+  const ctx = keyContext(channelId);
+  const me = platformMeId(ctx.platform);
+  if (!me || m.author !== me || !isText(m.type)) return false;
+  if (m.oopzAttachments?.length || m.interactImgs?.length) return false;
+  if (m.oopzStickers && Object.keys(m.oopzStickers).length) return false;
+  const isOopz = m.platform === "oopz" || ctx.platform === "oopz";
+  if (isOopz && (m.content.includes("![IMAGE") || m.content.includes("![STICKER]"))) {
+    return false;
+  }
+  return isDmKey(channelId) || (Boolean(guildOf(channelId)) && !isUnjoinedKookVoice(channelId));
 }
 
 export function canDelete(channelId: string, m: Message): boolean {
@@ -116,10 +133,15 @@ export async function editMessage(channelId: string, id: string, content: string
   if (content === m.content) return true;
   const gen = platformGen(ctx.platform);
   const p = scopedPlatform(m.platform ?? ctx.platform);
-  const old = { content: m.content, updatedAt: m.updatedAt };
+  const old = {
+    content: m.content,
+    updatedAt: m.updatedAt,
+    embeds: m.embeds ? m.embeds.map((e) => ({ ...e })) : undefined,
+  };
   patchMsg(channelId, id, (x) => {
     x.content = content;
     x.pending = "editing";
+    if (isText(x.type)) x.embeds = undefined;
   });
   try {
     if (isDmKey(channelId)) {
@@ -139,7 +161,10 @@ export async function editMessage(channelId: string, id: string, content: string
     if (gen !== platformGen(ctx.platform)) return false;
     patchMsg(channelId, id, (x) => {
       x.pending = undefined;
-      if (x.updatedAt === old.updatedAt && x.content === content) x.content = old.content;
+      if (x.updatedAt === old.updatedAt && x.content === content) {
+        x.content = old.content;
+        x.embeds = old.embeds;
+      }
     });
     report(e);
     return false;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
@@ -10,23 +10,70 @@ use super::hydrate::{
 use super::parse::{build_person_map, cache_person_map, int_field, str_field};
 use crate::commands::{AppState, expire_oopz, oopz_api_and_cache, with_oopz};
 use crate::error::{AppError, AppResult};
-use crate::oopz::cache::{CachedMessage, CachedPerson};
-use crate::oopz::gateway::{is_oopz_image_message, timestamp_to_ms};
+use crate::oopz::cache::{CachedMessage, CachedPerson, OopzCache};
+use crate::oopz::gateway::{
+    extract_oopz_mention_uids, parse_oopz_image_markers, parse_oopz_sticker_markers,
+    render_oopz_preview_text, timestamp_to_ms,
+};
 
-pub(super) fn format_dm_preview(msg: &Value) -> String {
-    if is_oopz_image_message(msg) {
-        return "[图片]".into();
+fn att_type_upper(att: &Value) -> String {
+    let t = str_field(att, "attachmentType");
+    if t.is_empty() {
+        str_field(att, "type")
+    } else {
+        t
     }
-    let text = str_field(msg, "content");
-    if text.is_empty() {
-        match str_field(msg, "type").as_str() {
+    .to_ascii_uppercase()
+}
+
+pub(super) fn format_dm_preview(msg: &Value, cache: &OopzCache) -> String {
+    let raw_type = str_field(msg, "type").to_ascii_uppercase();
+    let raw_text = msg
+        .get("content")
+        .and_then(Value::as_str)
+        .or_else(|| msg.get("text").and_then(Value::as_str))
+        .unwrap_or_default();
+    let atts = msg
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let first_att_type = atts.first().map(att_type_upper).unwrap_or_default();
+    if raw_type == "STICKER"
+        || (raw_text.trim().is_empty() && atts.len() == 1 && first_att_type == "STICKER")
+        || parse_oopz_sticker_markers(raw_text).1
+    {
+        return "[贴纸]".into();
+    }
+    if raw_text.trim().is_empty() {
+        let kind = if matches!(raw_type.as_str(), "IMAGE" | "VIDEO" | "FILE" | "AUDIO") {
+            raw_type.as_str()
+        } else {
+            first_att_type.as_str()
+        };
+        return match kind {
+            "IMAGE" => "[图片]".into(),
             "VIDEO" => "[视频]".into(),
             "FILE" => "[文件]".into(),
             "AUDIO" => "[语音]".into(),
-            _ => str_field(msg, "text"),
+            _ if msg.get("rawImage").is_some_and(Value::is_object) => "[图片]".into(),
+            _ => String::new(),
+        };
+    }
+    if parse_oopz_image_markers(raw_text).1 {
+        return "[图片]".into();
+    }
+    let has_img_att = raw_type == "IMAGE"
+        || msg.get("rawImage").is_some_and(Value::is_object)
+        || atts.iter().any(|a| att_type_upper(a) == "IMAGE");
+    let rendered = render_oopz_preview_text(raw_text, |uid| cache.person(uid).map(|p| p.name));
+    if has_img_att && parse_oopz_image_markers(raw_text).0.is_empty() {
+        if rendered.is_empty() {
+            "[图片]".into()
+        } else {
+            format!("[图片] {rendered}")
         }
     } else {
-        text
+        rendered
     }
 }
 
@@ -60,13 +107,26 @@ pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
         .get("sessions")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let missing_uids: Vec<String> = rows
-        .iter()
-        .filter_map(|r| {
-            let uid = str_field(r, "uid");
-            (!uid.is_empty() && cache.person(&uid).is_none()).then_some(uid)
-        })
-        .collect();
+    let mut seen_uids = HashSet::new();
+    let mut missing_uids = Vec::new();
+    for r in rows {
+        let uid = str_field(r, "uid");
+        if !uid.is_empty() && cache.person(&uid).is_none() && seen_uids.insert(uid.clone()) {
+            missing_uids.push(uid);
+        }
+        if let Some(msg) = r.get("message") {
+            let text = msg
+                .get("content")
+                .and_then(Value::as_str)
+                .or_else(|| msg.get("text").and_then(Value::as_str))
+                .unwrap_or_default();
+            for m_uid in extract_oopz_mention_uids(text) {
+                if cache.person(&m_uid).is_none() && seen_uids.insert(m_uid.clone()) {
+                    missing_uids.push(m_uid);
+                }
+            }
+        }
+    }
     if !missing_uids.is_empty()
         && let Ok(p) = api.person_infos(&missing_uids).await
     {
@@ -87,7 +147,7 @@ pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
         let unread = int_field(row, "unReadCount")
             .and_then(|n| u64::try_from(n).ok())
             .unwrap_or(0);
-        let preview = format_dm_preview(msg);
+        let preview = format_dm_preview(msg, &cache);
         items.push(DmChat {
             code,
             target: DmUser {

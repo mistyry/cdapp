@@ -21,7 +21,9 @@ import StorageProblem from "./components/common/StorageProblem";
 import { dragRegion, titleInset, watchWindow } from "./stores/window";
 import WindowControls from "./components/common/WindowControls";
 import BootLoader from "./components/common/BootLoader";
+import MediaViewer from "./components/media/MediaViewer";
 import { soundsPending, syncSounds } from "./stores/sounds";
+import { viewer } from "./stores/mediaViewer";
 import { isWindows } from "./lib/platform";
 import "./styles/theme.css";
 import "./styles/layout.css";
@@ -102,6 +104,7 @@ export default function App() {
           </Show>
         </Match>
       </Switch>
+      <Show when={session.phase === "ready" && viewer.open}><MediaViewer /></Show>
       <Show when={session.error}>
         <div class="toast" onClick={() => setSession("error", null)}>{session.error}</div>
       </Show>

@@ -25,6 +25,7 @@ const {
 const { ACCESS_TTL, refreshAccess } = await import("../session/access");
 const { reloadChannels } = await import("../session/nav");
 const { ui, setUi, currentKey } = await import("../ui");
+const mv = await import("../mediaViewer");
 
 beforeAll(() => installSessionMocks());
 beforeEach(() => resetKookSession(logout, setSession));
@@ -237,4 +238,22 @@ test("窗口恢复的刷新复用在途请求并节流", async () => {
   } finally {
     Date.now = now;
   }
+});
+
+test("当前频道失去查看权限且无替代频道时关闭查看器并暂停活跃音频", async () => {
+  auto.channels = () => [raw("A-only", "only")];
+  await selectGuild("A");
+  expect(ui.target).toMatchObject({ channelId: "A-only" });
+
+  let paused = 0;
+  mv.claimActiveAudio("a-hidden", () => { paused++; });
+  mv.openViewer([{ kind: "image", src: "https://img.kookapp.cn/assets/x.png" }], 0);
+  expect(mv.viewer.open).toBe(true);
+
+  auto.channels = () => [withOw("A-only", "only", [{ roleId: 0, allow: 0, deny: VIEW }])];
+  await reloadChannels("A");
+  expect(ui.target).toEqual({ kind: "none" });
+  expect(mv.viewer.open).toBe(false);
+  expect(paused).toBe(1);
+  expect(mv.activeAudioId()).toBeNull();
 });

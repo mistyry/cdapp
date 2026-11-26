@@ -1,6 +1,6 @@
 import type { GuildAccess, Overwrite, UserOverwrite } from "../lib/perms";
 import type { LiveInfo, MemberDto, Platform } from "../lib/api";
-import type { Attachment } from "../lib/content";
+import type { Attachment, Embed, ItemMeta, OopzAttachment, OopzSticker } from "../lib/content";
 export type { Platform };
 export type User = {
   id: string; name: string; tag?: string; avatar?: string; color?: string;
@@ -25,20 +25,26 @@ export type MemberList = {
 };
 export type Group = { id: string; name: string; loose?: boolean; channels: Channel[] };
 export type Guild = { id: string; name: string; icon?: string; platform?: Platform; groups: Group[]; loaded?: boolean; failed?: boolean; liveCount?: number };
-export type Quote = { id?: string; authorId?: string; author: string; type: number; content: string; text: string; gone?: boolean };
+export type Quote = {
+  id?: string; authorId?: string; author: string; type: number; content: string; text: string;
+  gone?: boolean; sticker?: boolean; item?: ItemMeta; platform?: Platform;
+};
 export type Reaction = { id: string; name: string; count: number; me: boolean; users: Record<string, boolean> };
 export type Message = {
   id: string; rongId?: string; author: string; createAt: number; time: string; short: string;
   type: number; content: string; quote?: Quote; attachment?: Attachment;
-  name?: string; avatar?: string; system?: boolean;
+  name?: string; avatar?: string; system?: boolean; bot?: boolean; sticker?: boolean;
   updatedAt?: number; reactions?: Reaction[]; pending?: "editing" | "deleting";
-  platform?: Platform; guildId?: string; rawTimestamp?: string; oopzAttachments?: unknown[];
+  platform?: Platform; guildId?: string; rawTimestamp?: string;
+  oopzAttachments?: OopzAttachment[]; oopzStickers?: Record<string, OopzSticker>;
+  item?: ItemMeta; embeds?: Embed[]; interactImgs?: string[];
 };
 
 export type OutgoingFile = { name: string; size: number; image: boolean; url?: string; uploadId?: string; sent: number };
 
 export type Outgoing = {
-  localId: string; channelId: string; text: string; reply?: { id: string; authorId?: string; author: string; type?: number; content?: string; text: string };
+  localId: string; channelId: string; text: string;
+  reply?: { id: string; authorId?: string; author: string; type?: number; content?: string; text: string; sticker?: boolean; item?: ItemMeta; platform?: Platform };
   createAt: number; status: "uploading" | "sending" | "failed" | "uncertain"; error?: string; file?: OutgoingFile;
 };
 

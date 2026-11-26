@@ -9,6 +9,22 @@ use crate::commands::{
 };
 use crate::error::AppResult;
 
+fn preload_official_stickers(
+    api: &crate::oopz::api::OopzApi,
+    cache: &crate::oopz::cache::OopzCache,
+) {
+    if cache.official_stickers_loaded() {
+        return;
+    }
+    let preload_api = api.clone();
+    let preload_cache = cache.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(data) = preload_api.official_stickers().await {
+            preload_cache.set_official_stickers(crate::oopz::api::parse_official_stickers(&data));
+        }
+    });
+}
+
 pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResult<()> {
     let (api, cache, cred) = oopz_api_and_cache(state)?;
     let uid = cred.uid;
@@ -37,12 +53,16 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
             })
         }
     };
+    preload_official_stickers(&api, &cache);
+    let ready_api = api.clone();
+    let ready_cache = cache.clone();
     crate::oopz::gateway::spawn(api, cache, stop_rx, wake, move |ev| {
         let r = match ev {
             GatewayEvent::Ready { kind, .. } => {
                 if !current() {
                     return;
                 }
+                preload_official_stickers(&ready_api, &ready_cache);
                 if kind != ReadyKind::New {
                     wake_voice(&app, Platform::Oopz);
                 }

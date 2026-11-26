@@ -45,6 +45,7 @@ impl Channel {
             _ if category => ChannelKind::Category,
             1 => ChannelKind::Text,
             2 => ChannelKind::Voice,
+            4 => ChannelKind::Article,
             5 => ChannelKind::Radio,
             _ => ChannelKind::Unknown,
         };

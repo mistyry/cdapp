@@ -23,6 +23,7 @@ const {
 } = await import("../session");
 const { ui, setUi, currentKey, setStageCollapsed } = await import("../ui");
 const vs = await import("../voice");
+const mv = await import("../mediaViewer");
 
 beforeAll(() => installSessionMocks());
 beforeEach(() => resetKookSession(logout, setSession));
@@ -421,4 +422,32 @@ test("OOPZ 登录清除 agoraFallback 且旧 kook 降噪偏好自动映射为 ag
   auto.audio_prefs = () => ({ input: null, output: null, gain: 100, master: 100, effectVolume: 100, effectsOff: [], muted: false, deafened: false, denoise: true, denoiseMode: "rnnoise" });
   await vs.loadAudioPrefs();
   expect(vs.denoiseMode()).toBe("rnnoise");
+});
+
+test("openPlatformLogin 与 logoutOopz/clearOopzData 关闭查看器并暂停活跃音频", async () => {
+  setOopzSession({ uid: "o1", pid: "1001", name: "oopzer", avatar: "" });
+  await enterWorkspace();
+
+  let paused1 = 0;
+  mv.claimActiveAudio("a-login", () => { paused1++; });
+  mv.openViewer([{ kind: "image", src: "https://img.kookapp.cn/assets/a.png" }], 0);
+  expect(mv.viewer.open).toBe(true);
+  expect(mv.activeAudioId()).toBe("a-login");
+
+  openPlatformLogin("oopz");
+  expect(mv.viewer.open).toBe(false);
+  expect(paused1).toBe(1);
+  expect(mv.activeAudioId()).toBeNull();
+
+  await enterWorkspace();
+  let paused2 = 0;
+  mv.claimActiveAudio("a-oopz", () => { paused2++; });
+  mv.openViewer([{ kind: "image", src: "https://imimagecdn.oopz.cn/im/b.webp" }], 0);
+  expect(mv.viewer.open).toBe(true);
+  expect(mv.activeAudioId()).toBe("a-oopz");
+
+  await logoutOopz();
+  expect(mv.viewer.open).toBe(false);
+  expect(paused2).toBe(1);
+  expect(mv.activeAudioId()).toBeNull();
 });

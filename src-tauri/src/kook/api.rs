@@ -120,6 +120,19 @@ impl Api {
             .await?)
     }
 
+    pub(super) async fn get_image(&self, url: &str) -> AppResult<(String, String, bytes::Bytes)> {
+        let resp = self.http.get(url).send().await?.error_for_status()?;
+        let final_url = resp.url().as_str().to_owned();
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = resp.bytes().await?;
+        Ok((final_url, content_type, bytes))
+    }
+
     pub async fn get<Q: Serialize + ?Sized>(&self, path: &str, query: &Q) -> AppResult<Value> {
         Self::send(self.request(Method::GET, path).query(query)).await
     }

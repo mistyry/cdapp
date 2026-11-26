@@ -1,5 +1,6 @@
 import { api, type Platform, type Raw } from "../../lib/api";
 import { parseFolders, type FolderDto } from "../../lib/guildFolders";
+import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { ui, setUi, NONE, DM_VIEW } from "../ui";
 import { canOpenChat, leaveHidden, loadAccess, readable, refreshAccess } from "./access";
 import { toGroups } from "./convert";
@@ -105,12 +106,16 @@ export const activated = new Set<string>();
 
 export function openDm() {
   st.epoch++;
+  closeViewer();
+  pauseActiveAudio();
   setUi({ view: DM_VIEW, target: NONE });
   if (!session.dmList.loaded && !session.dmList.loading) void loadDms();
 }
 
 export async function selectGuild(id: string) {
   const my = ++st.epoch;
+  closeViewer();
+  pauseActiveAudio();
   setUi({ view: id, target: NONE });
   const idx = session.guilds.findIndex((g) => g.id === id);
   if (idx < 0) return;
@@ -165,6 +170,8 @@ export async function selectChannel(id: string) {
   const hit = channelById(id);
   if (!hit || !readable(id) || !canOpenChat(guild, hit.channel)) return;
   const my = ++st.epoch;
+  closeViewer();
+  pauseActiveAudio();
   syncActivePlatform(guild.platform ?? "kook");
   setUi({ view: guild.id, target: { kind: "channel", guildId: guild.id, channelId: id } });
   setUi("lastChannel", guild.id, id);

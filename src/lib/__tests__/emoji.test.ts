@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { emojiMarkup, singleEmoji, fromCompact, gridMove, insertText, parseRecent, pushRecent, reactionOf, search, serialize, tokenize, unavailable, type Pick } from "../emoji";
+import {
+  decodeReactionEmoji, emojiMarkup, fromCompact, gridMove, hasPrivateUse, insertText,
+  isValidCustomEmojiId, oopzEmojiUrl, oopzPuaHex, oopzPuaName, parseRecent, pushRecent,
+  reactionOf, search, serialize, singleEmoji, tokenize, unavailable, type Pick,
+} from "../emoji";
 import { parse } from "../kmarkdown";
 
 const own: Pick = { kind: "custom", id: "100/abc", name: "笑", animated: false, guildId: "100" };
@@ -93,4 +97,39 @@ test("方向键按分区网格移动", () => {
   expect(gridMove(s, 20, 8, 8)).toBe(20);
   expect(gridMove(s, 4, 1, 8)).toBe(5);
   expect(gridMove([{ start: 0, len: 20 }], 15, 8, 8)).toBe(19);
+});
+
+test("反应数字实体解码为合法 Unicode 表情，保留自定义与非法值", () => {
+  expect(decodeReactionEmoji("[#128075;]")).toBe("👋");
+  expect(decodeReactionEmoji("[#128077;]")).toBe("👍");
+  expect(decodeReactionEmoji("[#129315;]")).toBe("🤣");
+  expect(decodeReactionEmoji("[#128077;][#127997;]")).toBe("👍🏽");
+  expect(decodeReactionEmoji("100/abc")).toBe("100/abc");
+  expect(decodeReactionEmoji("[#99999999;]")).toBe("[#99999999;]");
+  expect(decodeReactionEmoji("[#55296;]")).toBe("[#55296;]");
+  expect(decodeReactionEmoji("[#10;]")).toBe("[#10;]");
+});
+
+test("OOPZ 私用区表情码点识别、名称映射与单表情判定", () => {
+  expect(oopzPuaHex("\u{103200}")).toBe("103200");
+  expect(oopzPuaHex("\u{10320f}")).toBe("10320f");
+  expect(oopzPuaHex("\u{1031ff}")).toBeNull();
+  expect(oopzPuaHex("\u{103210}")).toBeNull();
+  expect(oopzPuaHex("\u{103200}a")).toBeNull();
+  expect(oopzPuaName(0x103200)).toBe("无语");
+  expect(oopzPuaName(0x10320f)).toBe("狗头");
+  expect(oopzPuaName(0x103209)).toBe("表情");
+  expect(oopzEmojiUrl("103200")).toMatch(/\/~oopz\/103200\.png$/);
+  expect(isValidCustomEmojiId("100/abc")).toBe(true);
+  expect(isValidCustomEmojiId("1/22/pp_1-x")).toBe(true);
+  expect(isValidCustomEmojiId("~oopz/103200")).toBe(false);
+  expect(isValidCustomEmojiId("../evil")).toBe(false);
+  expect(isValidCustomEmojiId("onlyone")).toBe(false);
+  expect(isValidCustomEmojiId("a/b/c/d")).toBe(false);
+  expect(hasPrivateUse("\u{e000}")).toBe(true);
+  expect(hasPrivateUse("\u{103201}")).toBe(true);
+  expect(hasPrivateUse("👍")).toBe(false);
+  expect(singleEmoji("\u{103200}")).toBe(true);
+  expect(singleEmoji("\u{103200}", { oopz: true })).toBe(true);
+  expect(singleEmoji("\u{103200}", { oopz: false })).toBe(false);
 });

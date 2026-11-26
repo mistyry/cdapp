@@ -1,18 +1,30 @@
+import { isOopzPuaCp, isPrivateUseCp, oopzPuaName, singleEmoji } from "./emoji";
+
+export type FontTheme = "primary" | "success" | "danger" | "warning" | "info" | "secondary" | "body" | "tips" | "pink" | "purple";
+export type ParseOptions = { oopz?: boolean };
+
 export type Inline =
   | { t: "text"; v: string }
   | { t: "br" }
   | { t: "b" | "i" | "s" | "u" | "spl"; c: Inline[] }
+  | { t: "font"; theme: FontTheme; c: Inline[] }
   | { t: "code"; v: string }
   | { t: "link"; href: string; c: Inline[] }
   | { t: "met"; id: string }
   | { t: "rol"; id: string }
   | { t: "chn"; id: string }
-  | { t: "emj"; name: string; id: string };
+  | { t: "emj"; name: string; id: string }
+  | { t: "oopz-emj"; hex: string; name: string }
+  | { t: "img"; key: string; w?: number; h?: number }
+  | { t: "sticker"; id: string };
 
 export type Block =
   | { t: "p"; c: Inline[] }
   | { t: "pre"; lang: string; v: string }
-  | { t: "quote"; c: Block[] };
+  | { t: "quote"; c: Block[] }
+  | { t: "hr" };
+
+const FONT_THEMES = new Set<FontTheme>(["primary", "success", "danger", "warning", "info", "secondary", "body", "tips", "pink", "purple"]);
 
 export const MAX_PARSE = 20_000;
 const MAX_DEPTH = 6;
@@ -34,14 +46,14 @@ export function safeUrl(raw: string): string | null {
 const EMOJI_BASE = typeof navigator !== "undefined" && /Windows|Android/.test(navigator.userAgent) ? "http://emoji.localhost/" : "emoji://localhost/";
 export const emojiUrl = (id: string) => `${EMOJI_BASE}${id}.png`;
 
-export function parse(src: string): Block[] {
+export function parse(src: string, opts?: ParseOptions): Block[] {
   let text = String(src ?? "").replace(/\r\n?/g, "\n");
   let tail = "";
   if (text.length > MAX_PARSE) {
     tail = text.slice(MAX_PARSE);
     text = text.slice(0, MAX_PARSE);
   }
-  const blocks = parseBlocks(text.split("\n"), 0);
+  const blocks = parseBlocks(text.split("\n"), 0, opts);
   if (tail) {
     const last = blocks[blocks.length - 1];
     if (last?.t === "p") last.c.push({ t: "text", v: tail });
@@ -50,11 +62,11 @@ export function parse(src: string): Block[] {
   return blocks;
 }
 
-function parseBlocks(lines: string[], depth: number): Block[] {
+function parseBlocks(lines: string[], depth: number, opts?: ParseOptions): Block[] {
   const out: Block[] = [];
   let para: string[] = [];
   const flush = () => {
-    if (para.length) out.push({ t: "p", c: inline(para.join("\n")) });
+    if (para.length) out.push({ t: "p", c: inline(para.join("\n"), 0, opts) });
     para = [];
   };
   const fences: number[] = [];
@@ -87,7 +99,12 @@ function parseBlocks(lines: string[], depth: number): Block[] {
       const q: string[] = [];
       while (i < lines.length && lines[i].trim() !== "") q.push(lines[i++].replace(/^>\s?/, ""));
       i--;
-      out.push({ t: "quote", c: parseBlocks(q, depth + 1) });
+      out.push({ t: "quote", c: parseBlocks(q, depth + 1, opts) });
+      continue;
+    }
+    if (/^\s*-{3,}\s*$/.test(line)) {
+      flush();
+      out.push({ t: "hr" });
       continue;
     }
     para.push(line);
@@ -98,11 +115,12 @@ function parseBlocks(lines: string[], depth: number): Block[] {
 
 const MAX_URL = 2048;
 
-type Wrap = "b" | "i" | "s" | "u" | "spl";
-const PAIRS: Array<[string, Wrap]> = [["**", "b"], ["~~", "s"], ["(ins)", "u"], ["(spl)", "spl"], ["*", "i"]];
+type Wrap = "bi" | "b" | "i" | "s" | "u" | "spl";
+const PAIRS: Array<[string, Wrap]> = [["***", "bi"], ["**", "b"], ["~~", "s"], ["(ins)", "u"], ["(spl)", "spl"], ["*", "i"]];
 const REFS = ["met", "rol", "chn"] as const;
 
-export function inline(s: string, depth = 0): Inline[] {
+export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
+  const isOopz = Boolean(opts?.oopz);
   const out: Inline[] = [];
   let buf = "";
   const push = (n: Inline) => {
@@ -131,6 +149,19 @@ export function inline(s: string, depth = 0): Inline[] {
 
   let i = 0;
   while (i < s.length) {
+    if (isOopz) {
+      const cp = s.codePointAt(i);
+      if (cp !== undefined && isOopzPuaCp(cp)) {
+        push({ t: "oopz-emj", hex: cp.toString(16), name: oopzPuaName(cp) });
+        i += cp > 0xffff ? 2 : 1;
+        continue;
+      }
+      if (cp !== undefined && isPrivateUseCp(cp)) {
+        buf += "[表情]";
+        i += cp > 0xffff ? 2 : 1;
+        continue;
+      }
+    }
     const ch = s[i];
     if (ch === "\\" && i + 1 < s.length && ESCAPABLE.includes(s[i + 1])) {
       buf += s[i + 1];
@@ -176,11 +207,42 @@ export function inline(s: string, depth = 0): Inline[] {
           continue;
         }
       }
+      if (s.startsWith("(font)", i)) {
+        const j = find("(font)", i + 6);
+        const m = j < 0 ? null : /^\[([a-zA-Z]{1,16})\]/.exec(s.slice(j + 6, j + 6 + 20));
+        if (m && j > i + 6) {
+          const body = s.slice(i + 6, j);
+          const inner = depth < MAX_DEPTH ? inline(body, depth + 1, opts) : [{ t: "text" as const, v: body }];
+          const th = m[1].toLowerCase();
+          if (FONT_THEMES.has(th as FontTheme)) push({ t: "font", theme: th as FontTheme, c: inner });
+          else for (const n of inner) push(n);
+          i = j + 6 + m[0].length;
+          continue;
+        }
+      }
+    }
+    if (isOopz && ch === "!") {
+      if (s.startsWith("![IMAGE", i)) {
+        const m = /^!\[IMAGE(?:w(\d{1,6})h(\d{1,6}))?\]\(([^)\s]{1,512})\)/.exec(s.slice(i, i + 540));
+        if (m) {
+          push({ t: "img", key: m[3], ...(m[1] && m[2] ? { w: Number(m[1]), h: Number(m[2]) } : {}) });
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (s.startsWith("![STICKER](", i)) {
+        const m = /^!\[STICKER\]\((?:'([A-Za-z0-9_-]{1,64})'|"([A-Za-z0-9_-]{1,64})"|([A-Za-z0-9_-]{1,64}))\)/.exec(s.slice(i, i + 90));
+        if (m) {
+          push({ t: "sticker", id: m[1] ?? m[2] ?? m[3] });
+          i += m[0].length;
+          continue;
+        }
+      }
     }
     if (ch === "[") {
       const link = parseLink(s, i, ctx);
       if (link) {
-        const inner = depth < MAX_DEPTH ? inline(link.text, depth + 1) : [{ t: "text" as const, v: link.text }];
+        const inner = depth < MAX_DEPTH ? inline(link.text, depth + 1, opts) : [{ t: "text" as const, v: link.text }];
         const href = safeUrl(link.url);
         if (href) push({ t: "link", href, c: inner.length ? inner : [{ t: "text", v: href }] });
         else {
@@ -211,14 +273,23 @@ export function inline(s: string, depth = 0): Inline[] {
     for (const [tok, t] of PAIRS) {
       if (!s.startsWith(tok, i)) continue;
       const from = i + tok.length;
-      if (from >= s.length || /\s/.test(s[from]) || s.startsWith(tok, from)) break;
+      if (from >= s.length || /\s/.test(s[from]) || s.startsWith(tok, from)) {
+        if (tok === "***") continue;
+        break;
+      }
       const j = find(tok, from);
-      if (j > from && !/\s/.test(s[j - 1])) {
-        const body = s.slice(from, j);
-        push({ t, c: depth < MAX_DEPTH ? inline(body, depth + 1) : [{ t: "text", v: body }] });
+      const body = j > from ? s.slice(from, j) : "";
+      const relaxTrail = tok === "**" || tok === "***";
+      const trailOk = j > from && (!/\s/.test(s[j - 1]) || (relaxTrail && s[j - 1] !== "\n" && !body.includes("\n") && body.trim().length > 0));
+      if (trailOk) {
+        const inner = depth < MAX_DEPTH ? inline(body, depth + 1, opts) : [{ t: "text" as const, v: body }];
+        if (t === "bi") push({ t: "b", c: [{ t: "i", c: inner }] });
+        else push({ t, c: inner });
         i = j + tok.length;
         wrapped = true;
+        break;
       }
+      if (tok === "***") continue;
       break;
     }
     if (wrapped) continue;
@@ -306,6 +377,9 @@ export function toPlain(blocks: Block[], names: Names): string {
         case "spl": parts.push("[隐藏内容]"); break;
         case "link": walk(n.c); break;
         case "emj": parts.push(n.name); break;
+        case "oopz-emj": parts.push(`[${n.name}]`); break;
+        case "img": parts.push("[图片]"); break;
+        case "sticker": parts.push("[贴纸]"); break;
         case "met": case "rol": case "chn": parts.push(mentionLabel(n, names)); break;
         default: walk(n.c);
       }
@@ -313,6 +387,7 @@ export function toPlain(blocks: Block[], names: Names): string {
   };
   const block = (bs: Block[]) => {
     for (const b of bs) {
+      if (b.t === "hr") continue;
       if (parts.length) parts.push(" ");
       if (b.t === "p") walk(b.c);
       else if (b.t === "pre") parts.push("[代码块]");
@@ -320,5 +395,82 @@ export function toPlain(blocks: Block[], names: Names): string {
     }
   };
   block(blocks);
-  return parts.join("").replace(/\s+/g, " ").trim();
+  const text = parts.join("").replace(/\s+/g, " ").trim();
+  if (!text && blocks.some((b) => b.t === "hr")) return "---";
+  return text;
+}
+
+export type PhraseInline =
+  | { t: "text"; v: string }
+  | { t: "b" | "i" | "s" | "u"; c: PhraseInline[] }
+  | { t: "font"; theme: FontTheme; c: PhraseInline[] }
+  | { t: "code"; v: string }
+  | { t: "met"; id: string }
+  | { t: "rol"; id: string }
+  | { t: "chn"; id: string }
+  | { t: "emj"; name: string; id: string }
+  | { t: "oopz-emj"; hex: string; name: string };
+
+function inlinePlain(nodes: Inline[], names?: Names): string {
+  let out = "";
+  for (const n of nodes) {
+    switch (n.t) {
+      case "text": case "code": out += n.v; break;
+      case "br": out += " "; break;
+      case "emj": out += n.name; break;
+      case "oopz-emj": out += `[${n.name}]`; break;
+      case "img": out += "[图片]"; break;
+      case "sticker": out += "[贴纸]"; break;
+      case "met": case "rol": case "chn":
+        out += names ? mentionLabel(n, names) : n.t === "chn" ? "#未知频道" : "@未知用户";
+        break;
+      default: out += inlinePlain(n.c, names);
+    }
+  }
+  return out;
+}
+
+function toPhrase(nodes: Inline[], names?: Names): PhraseInline[] {
+  const out: PhraseInline[] = [];
+  for (const n of nodes) {
+    switch (n.t) {
+      case "text": case "code": case "emj": case "oopz-emj": case "met": case "rol": case "chn":
+        out.push(n);
+        break;
+      case "br":
+        out.push({ t: "text", v: " " });
+        break;
+      case "b": case "i": case "s": case "u":
+        out.push({ t: n.t, c: toPhrase(n.c, names) });
+        break;
+      case "font":
+        out.push({ t: "font", theme: n.theme, c: toPhrase(n.c, names) });
+        break;
+      case "link":
+        out.push(...toPhrase(n.c, names));
+        break;
+      case "spl":
+        out.push({ t: "text", v: inlinePlain(n.c, names) });
+        break;
+      case "img":
+        out.push({ t: "text", v: "[图片]" });
+        break;
+      case "sticker":
+        out.push({ t: "text", v: "[贴纸]" });
+        break;
+    }
+  }
+  return out;
+}
+
+export function parsePhrase(src: string, opts?: ParseOptions, names?: Names): PhraseInline[] {
+  const raw = String(src ?? "").replace(/\r\n?/g, "\n");
+  const text = raw.length > MAX_PARSE ? raw.slice(0, MAX_PARSE) : raw;
+  const nodes = toPhrase(inline(text, 0, opts), names);
+  if (raw.length > MAX_PARSE) nodes.push({ t: "text", v: raw.slice(MAX_PARSE) });
+  return nodes;
+}
+
+export function isJumboKmd(text: string, opts?: { jumbo?: boolean; hasMedia?: boolean; oopz?: boolean }): boolean {
+  return opts?.jumbo !== false && !opts?.hasMedia && singleEmoji(text, { oopz: Boolean(opts?.oopz) });
 }

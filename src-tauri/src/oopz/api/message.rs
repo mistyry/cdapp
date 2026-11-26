@@ -1,7 +1,8 @@
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::{OopzApi, now_micros_str};
+use super::super::cache::CachedSticker;
+use super::{OopzApi, now_micros_str, value_string};
 use crate::error::AppResult;
 
 impl OopzApi {
@@ -45,6 +46,11 @@ impl OopzApi {
             .collect();
         let body = serde_json::to_string(&payload)?;
         self.send_json(Method::POST, path, Some(&body)).await
+    }
+
+    pub(crate) async fn official_stickers(&self) -> AppResult<Value> {
+        self.send_json(Method::GET, "/uni/officialSticker/v2/list", None)
+            .await
     }
 
     pub(crate) async fn message_reactions(
@@ -247,4 +253,51 @@ pub(super) fn build_edit_payload(
         map.insert("channelType".into(), Value::String("VOICE".into()));
     }
     Ok(serde_json::to_string(&Value::Object(map))?)
+}
+
+#[must_use]
+pub(crate) fn parse_official_stickers(data: &Value) -> Vec<CachedSticker> {
+    let mut out = Vec::new();
+    let Some(packs) = data.get("list").and_then(Value::as_array) else {
+        return out;
+    };
+    for pack in packs {
+        let Some(stickers) = pack.get("sticker").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in stickers {
+            let id = value_string(item.get("id"));
+            let source_url = value_string(item.get("sourceUrl"));
+            let preview_url = value_string(item.get("previewUrl"));
+            let url = if source_url.starts_with("https://") {
+                source_url
+            } else if preview_url.starts_with("https://") {
+                preview_url
+            } else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let name = value_string(item.get("name"));
+            let width = item
+                .get("width")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            let height = item
+                .get("height")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            out.push(CachedSticker {
+                id,
+                name,
+                url,
+                width,
+                height,
+            });
+        }
+    }
+    out
 }

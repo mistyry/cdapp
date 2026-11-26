@@ -28,6 +28,15 @@ pub(crate) struct CachedPerson {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CachedSticker {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OopzSubscriptionItem {
     pub(crate) id: String,
     pub(crate) group_id: String,
@@ -80,6 +89,8 @@ struct Inner {
     common_to_uid: HashMap<String, String>,
     uploads: HashMap<String, Asset>,
     upload_order: VecDeque<String>,
+    official_stickers: HashMap<String, CachedSticker>,
+    official_stickers_loaded: bool,
     gw_sub: Option<mpsc::UnboundedSender<GatewaySubCmd>>,
 }
 
@@ -366,5 +377,33 @@ impl OopzCache {
             .lock()
             .ok()
             .and_then(|g| g.uploads.get(url).cloned())
+    }
+
+    #[must_use]
+    pub(crate) fn official_stickers_loaded(&self) -> bool {
+        self.inner.lock().is_ok_and(|g| g.official_stickers_loaded)
+    }
+
+    pub(crate) fn set_official_stickers(&self, list: Vec<CachedSticker>) {
+        if let Ok(mut g) = self.inner.lock() {
+            let mut added = 0usize;
+            for item in list {
+                if !item.id.is_empty() && item.url.starts_with("https://") {
+                    g.official_stickers.insert(item.id.clone(), item);
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                g.official_stickers_loaded = true;
+            }
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn official_sticker(&self, id: &str) -> Option<CachedSticker> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.official_stickers.get(id).cloned())
     }
 }

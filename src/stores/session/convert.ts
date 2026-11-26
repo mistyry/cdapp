@@ -1,7 +1,10 @@
 import type { ChannelDto, LiveInfo, Raw } from "../../lib/api";
 import type { Channel, Group, Message, Quote, Reaction, User, VoiceUser } from "../types";
 import { parse as parseKmd, toPlain, type Names } from "../../lib/kmarkdown";
-import { isText, label, parseCards, toAttachment, Kind } from "../../lib/content";
+import {
+  cardPlainText, isText, itemPlainText, Kind, label, parseCards, parseEmbeds,
+  parseInteractRes, parseItemMeta, parseOopzAttachments, parseOopzStickers, toAttachment,
+} from "../../lib/content";
 import { channelById, session, setSession } from "./state";
 
 export function toUser(r: Raw | undefined): User {
@@ -16,8 +19,40 @@ export function toUser(r: Raw | undefined): User {
   };
 }
 
+function isPlaceholderUser(u: User): boolean {
+  if (!u.name || u.name === "未知用户") return true;
+  if (!u.avatar && u.name === "机器人") return true;
+  return !u.avatar && u.id.length >= 8 && u.name === u.id.slice(0, 8);
+}
+
 export function remember(u: User) {
-  if (u.id && !session.users[u.id]) setSession("users", u.id, u);
+  if (!u.id) return;
+  const cur = session.users[u.id];
+  if (!cur) {
+    setSession("users", u.id, u);
+    return;
+  }
+  const upgradeName = isPlaceholderUser(cur) && !isPlaceholderUser(u);
+  const fillAvatar = Boolean(u.avatar && !cur.avatar);
+  if (upgradeName || fillAvatar) {
+    setSession("users", u.id, {
+      ...cur,
+      ...(upgradeName ? { name: u.name } : {}),
+      ...(fillAvatar ? { avatar: u.avatar } : {}),
+      ...(u.tag && !cur.tag ? { tag: u.tag } : {}),
+      ...(u.pid && !cur.pid ? { pid: u.pid } : {}),
+      ...(u.commonId && !cur.commonId ? { commonId: u.commonId } : {}),
+    });
+  }
+}
+
+export function parseMsgType(a: unknown, b: unknown, fallback: number = Kind.TEXT): number {
+  for (const v of [a, b]) {
+    if (v === undefined || v === null || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return fallback;
 }
 
 export const pad = (n: number) => String(n).padStart(2, "0");
@@ -41,23 +76,25 @@ export const names: Names = {
   channel: (id) => channelById(id)?.channel.name ?? session.refs.channels[id],
 };
 
-export function plainContent(type: number, content: string, attachment?: Message["attachment"]): string {
-  if (type === Kind.CARD) {
-    const parts = parseCards(content)?.flatMap((c) => c.parts) ?? [];
-    const file = parts.find((p) => p.t === "file");
-    if (file?.t === "file") return `[文件] ${file.name}`.trim().slice(0, 200);
-    const first = parts.find((p) => p.t !== "image");
-    return first?.t === "header" || first?.t === "text" ? `[卡片消息] ${first.kmd ? toPlain(parseKmd(first.v), names) : first.v}`.slice(0, 200) : "[卡片消息]";
-  }
-  const l = label(type, attachment);
+export function plainContent(
+  type: number,
+  content: string,
+  attachment?: Message["attachment"],
+  item?: Message["item"],
+  opts?: { sticker?: boolean; oopz?: boolean },
+): string {
+  if (type === Kind.CARD) return cardPlainText(content, names);
+  if (type === Kind.ITEM) return itemPlainText(content, item, session.me?.id, names);
+  const l = label(type, attachment, opts?.sticker);
   if (l) return l;
-  return toPlain(parseKmd(content.slice(0, 2000)), names);
+  return toPlain(parseKmd(content.slice(0, 2000), { oopz: opts?.oopz }), names);
 }
 
 export function rememberRefs(k: Raw | undefined) {
   if (!k || typeof k !== "object") return;
   for (const u of Array.isArray(k.mention_part) ? k.mention_part : []) {
-    if (u?.id && u.username) remember({ id: String(u.id), name: String(u.username), avatar: u.avatar || undefined, online: true });
+    const display = u?.nickname || u?.username;
+    if (u?.id && display) remember({ id: String(u.id), name: String(display), avatar: u.avatar || undefined, online: true });
   }
   for (const r of Array.isArray(k.mention_role_part) ? k.mention_role_part : []) {
     if (r?.role_id !== undefined && r.name && !session.refs.roles[String(r.role_id)]) setSession("refs", "roles", String(r.role_id), String(r.name));
@@ -67,15 +104,52 @@ export function rememberRefs(k: Raw | undefined) {
   }
 }
 
-export function toQuote(q: Raw | undefined | null): Quote | undefined {
+export function applyMessageExtras(msg: Message, extra: Raw) {
+  rememberRefs(extra.kmarkdown);
+  if (msg.type === Kind.FILE && parseCards(msg.content)?.length) msg.type = Kind.CARD;
+  if (msg.type === Kind.IMAGE && !msg.content && typeof extra.attachments?.url === "string") {
+    msg.content = extra.attachments.url;
+  }
+  if (!isText(msg.type)) msg.attachment = toAttachment(extra.attachments);
+  if (extra.author?.bot) msg.bot = true;
+  if (extra.sticker) msg.sticker = true;
+  const oopzAttachments = parseOopzAttachments(extra.oopzAttachments);
+  if (oopzAttachments) msg.oopzAttachments = oopzAttachments;
+  const oopzStickers = parseOopzStickers(extra.oopzStickers);
+  if (oopzStickers) msg.oopzStickers = oopzStickers;
+  if (msg.type === Kind.ITEM) {
+    const item = parseItemMeta(extra.kmarkdown?.item_part, msg.content);
+    if (item) msg.item = item;
+  }
+  const embeds = parseEmbeds(extra.embeds);
+  if (embeds) msg.embeds = embeds;
+  const interactImgs = parseInteractRes(extra.interact_res);
+  if (interactImgs) msg.interactImgs = interactImgs;
+}
+
+export function toQuote(q: Raw | undefined | null, platformHint?: Message["platform"]): Quote | undefined {
   if (!q || typeof q !== "object") return undefined;
   const author = toUser(q.author);
   if (author.id) remember(author);
   rememberRefs(q.kmarkdown);
-  const type = Number(q.type ?? Kind.KMARKDOWN);
+  let type = parseMsgType(q.type, undefined, Kind.KMARKDOWN);
   const content = String(q.content ?? "");
+  if (type === Kind.FILE && parseCards(content)?.length) type = Kind.CARD;
   const id = q.rong_id ?? q.msg_id;
-  return { id: id ? String(id) : undefined, authorId: author.id || undefined, author: author.name, type, content, text: plainContent(type, content, toAttachment(q.attachments)) };
+  const sticker = Boolean(q.sticker);
+  const platform = q.platform === "oopz" ? "oopz" : q.platform === "kook" ? "kook" : platformHint;
+  const item = type === Kind.ITEM ? parseItemMeta(q.kmarkdown?.item_part, content) : undefined;
+  return {
+    id: id ? String(id) : undefined,
+    authorId: author.id || undefined,
+    author: author.name,
+    type,
+    content,
+    text: plainContent(type, content, toAttachment(q.attachments), item, { sticker, oopz: platform === "oopz" }),
+    ...(sticker ? { sticker: true } : {}),
+    ...(item ? { item } : {}),
+    ...(platform ? { platform } : {}),
+  };
 }
 
 export function toMessage(r: Raw): Message {
@@ -83,12 +157,18 @@ export function toMessage(r: Raw): Message {
   remember(author);
   rememberRefs(r.kmarkdown);
   const createAt = Number(r.create_at ?? r.msg_timestamp ?? Date.now());
-  const type = Number(r.type ?? Kind.TEXT);
+  let type = parseMsgType(r.type, undefined, Kind.TEXT);
   const rawContent = String(r.content ?? "");
+  if (type === Kind.FILE && parseCards(rawContent)?.length) type = Kind.CARD;
   const content = type === Kind.IMAGE && !rawContent && r.attachments?.url ? String(r.attachments.url) : rawContent;
   const platform = r.platform === "oopz" ? "oopz" : r.platform === "kook" ? "kook" : undefined;
   const guildId = r.guild_id ? String(r.guild_id) : r.guildId ? String(r.guildId) : undefined;
   const rawTimestamp = r.raw_timestamp ? String(r.raw_timestamp) : r.rawTimestamp ? String(r.rawTimestamp) : undefined;
+  const oopzAttachments = parseOopzAttachments(r.oopzAttachments);
+  const oopzStickers = parseOopzStickers(r.oopzStickers);
+  const item = type === Kind.ITEM ? parseItemMeta(r.kmarkdown?.item_part, content) : undefined;
+  const embeds = parseEmbeds(r.embeds);
+  const interactImgs = parseInteractRes(r.interact_res);
   return {
     id: String(r.rong_id ?? r.msg_id ?? r.id),
     rongId: r.rong_id,
@@ -96,18 +176,24 @@ export function toMessage(r: Raw): Message {
     name: author.name,
     avatar: author.avatar,
     system: Boolean(r.author?.is_sys) || undefined,
+    ...(r.author?.bot ? { bot: true } : {}),
+    ...(r.sticker ? { sticker: true } : {}),
     createAt,
     ...stamp(createAt),
     type,
     content,
-    quote: toQuote(r.quote),
-    attachment: isText(type) || type === Kind.IMAGE ? undefined : toAttachment(r.attachments),
+    quote: toQuote(r.quote, platform),
+    attachment: isText(type) ? undefined : toAttachment(r.attachments),
     updatedAt: Number(r.updated_at) > 0 ? Number(r.updated_at) : undefined,
     reactions: toReactions(r.reactions),
     ...(platform ? { platform } : {}),
     ...(guildId ? { guildId } : {}),
     ...(rawTimestamp ? { rawTimestamp } : {}),
-    ...(Array.isArray(r.oopzAttachments) ? { oopzAttachments: r.oopzAttachments } : {}),
+    ...(oopzAttachments ? { oopzAttachments } : {}),
+    ...(oopzStickers ? { oopzStickers } : {}),
+    ...(item ? { item } : {}),
+    ...(embeds ? { embeds } : {}),
+    ...(interactImgs ? { interactImgs } : {}),
   };
 }
 

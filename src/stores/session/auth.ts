@@ -4,6 +4,7 @@ import { forgetAccountCache } from "../../lib/accountState";
 import { clearAgoraFallback, loadPeerVolumes, resetVoice, voice } from "../voice";
 import { loadShareAudio, resetShareAudio } from "../share";
 import { DM_VIEW, loadStageCollapsed, NONE, resetUi, setUi, ui } from "../ui";
+import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { resetAccess } from "./access";
 import { remember, toUser } from "./convert";
 import { dmOf, loadDms, resetDm } from "./dm";
@@ -237,6 +238,8 @@ export async function enterWorkspace() {
 }
 
 export function openPlatformLogin(target: "kook" | "oopz") {
+  closeViewer();
+  pauseActiveAudio();
   setUi("settings", null);
   setSession({ phase: "login", loginTarget: target });
 }
@@ -357,6 +360,8 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
 }
 
 function clearOopzData() {
+  closeViewer();
+  pauseActiveAudio();
   resetPlatformGateway("oopz");
   st.oopzAccount++;
   oopzEnteredAccount = -1;

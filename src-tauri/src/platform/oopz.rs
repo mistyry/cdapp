@@ -4,9 +4,12 @@ mod gateway;
 mod guild;
 mod hydrate;
 mod message;
+mod meta;
 mod parse;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_hydrate;
 mod voice;
 
 use std::path::PathBuf;

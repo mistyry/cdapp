@@ -100,7 +100,7 @@ export default function ChatPane() {
                 {(o) => (
                   <div class={`outgoing ${o.status}`}>
                     <Show when={o.reply}>{(q) => <div class="quote"><b>{q().author}</b><span>{q().text}</span></div>}</Show>
-                    <Show when={o.file} fallback={<div class="text"><Kmd text={o.text} /></div>}>
+                    <Show when={o.file} fallback={<div class="text"><Kmd text={o.text} oopz={channelPlatformNow() === "oopz"} /></div>}>
                       {(f) => (
                         <div class="text file">
                           {f().image ? <Image size={16} /> : <FileText size={16} />} {f().name} <span class="size">{sizeText(f().size)}</span>

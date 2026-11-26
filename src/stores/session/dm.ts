@@ -1,8 +1,8 @@
 import { api, MsgType, type DmChatDto, type Platform, type Raw } from "../../lib/api";
 import type { Message } from "../types";
-import { isText, parseCards, toAttachment, Kind } from "../../lib/content";
+import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { ui, setUi, DM_VIEW, currentChatCode } from "../ui";
-import { parse, plainContent, remember, rememberRefs, stamp, toMessage, toQuote, toUser } from "./convert";
+import { applyMessageExtras, parse, parseMsgType, plainContent, remember, stamp, toMessage, toQuote, toUser } from "./convert";
 import { firstSeen } from "./gateway";
 import { append, deleted, freshen, genOf, listGen, loading, mergeMessages, patchHistory, removeMissing, settleFetched, trackFetch, untrackFetch } from "./history";
 import { dmKey, dmUserKey, platformGen, platformMeId, report, scopedPlatform, session, setSession, st } from "./state";
@@ -107,6 +107,8 @@ export async function selectDm(code: string) {
   const p = dmPlatform(code);
   if (platformMeId(p)) void api.setActivePlatform(p).catch(() => {});
   const my = ++st.epoch;
+  closeViewer();
+  pauseActiveAudio();
   setUi({ view: DM_VIEW, target: { kind: "dm", chatId: code } });
   if (!session.messages[dmKey(code)]) await loadDmHistory(code);
   if (my === st.epoch) readCurrent();
@@ -271,18 +273,18 @@ export function onPrivate(d: Raw) {
   if (deleted.get(key)?.has(id)) return;
   const author = toUser(extra.author ?? { id: d.fromUserId });
   if (author.id) remember(author);
-  rememberRefs(extra.kmarkdown);
   const createAt = Number(d.msgTimestamp ?? Date.now());
-  const type = Number(extra.type ?? content?.type ?? MsgType.TEXT);
+  const type = parseMsgType(extra.type, content?.type, MsgType.TEXT);
   const rawTimestamp = extra.raw_timestamp ? String(extra.raw_timestamp) : undefined;
   const msg: Message = {
     id, author: author.id, createAt, ...stamp(createAt), type,
-    content: String(content?.content ?? ""), quote: toQuote(extra.quote),
+    content: String(content?.content ?? (typeof d.content === "string" ? d.content : "")),
+    quote: toQuote(extra.quote, platform),
+    name: author.name, avatar: author.avatar, system: Boolean(extra.author?.is_sys) || undefined,
     ...(platform === "oopz" ? { platform } : {}),
     ...(rawTimestamp ? { rawTimestamp } : {}),
   };
-  if (msg.type === Kind.FILE && parseCards(msg.content)?.length) msg.type = Kind.CARD;
-  if (!isText(msg.type) && msg.type !== Kind.IMAGE) msg.attachment = toAttachment(extra.attachments);
+  applyMessageExtras(msg, extra);
   append(key, msg);
   noteDmMessage(code, msg);
 }
@@ -298,7 +300,14 @@ export function noteDmMessage(code: string, msg: Message) {
   if (msg.createAt < c.latestAt) {
     if (!mine) setSession("dms", i, "unread", c.unread + 1);
   } else {
-    setSession("dms", i, { preview: plainContent(msg.type, msg.content, msg.attachment), latestAt: msg.createAt, unread: mine ? c.unread : c.unread + 1 });
+    setSession("dms", i, {
+      preview: plainContent(msg.type, msg.content, msg.attachment, msg.item, {
+        sticker: msg.sticker,
+        oopz: (c.platform ?? msg.platform) === "oopz",
+      }),
+      latestAt: msg.createAt,
+      unread: mine ? c.unread : c.unread + 1,
+    });
     setSession("dms", (l) => [...l].sort((a, b) => b.latestAt - a.latestAt));
   }
   if (currentChatCode() === code) readCurrent();

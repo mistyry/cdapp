@@ -2,6 +2,7 @@ import { api, type Platform } from "../../lib/api";
 import { channelPerms, checkPerms, has, Perm, type GuildAccess, type PermCheck, type UserOverwrite } from "../../lib/perms";
 import type { Channel, Guild } from "../types";
 import { ui, setUi, NONE, type Target } from "../ui";
+import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { createStore } from "solid-js/store";
 import { joinVoice, revokeVoice, setPasswordHandler, voice, voiceActive } from "../voice";
 import { dmOf } from "./dm";
@@ -86,6 +87,8 @@ export function leaveHidden() {
   if (next) void selectChannel(next.id);
   else {
     st.epoch++;
+    closeViewer();
+    pauseActiveAudio();
     setUi({ target: NONE });
   }
 }

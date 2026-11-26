@@ -134,7 +134,17 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     const sent: Message = {
       id, author: me.id, createAt, ...stamp(createAt),
       type: kind === MsgType.FILE ? Kind.CARD : kind, content: kind === MsgType.FILE ? fileCard(o.file!) : content, quote: o.reply
-        ? { id: o.reply.id, authorId: o.reply.authorId, author: o.reply.author, type: o.reply.type ?? Kind.KMARKDOWN, content: o.reply.content ?? o.reply.text, text: o.reply.text }
+        ? {
+            id: o.reply.id,
+            authorId: o.reply.authorId,
+            author: o.reply.author,
+            type: o.reply.type ?? Kind.KMARKDOWN,
+            content: o.reply.content ?? o.reply.text,
+            text: o.reply.text,
+            ...(o.reply.sticker ? { sticker: true } : {}),
+            ...(o.reply.item ? { item: o.reply.item } : {}),
+            ...(o.reply.platform ? { platform: o.reply.platform } : {}),
+          }
         : undefined,
       ...(platform === "oopz" ? { platform, guildId } : {}),
       ...(rawTimestamp ? { rawTimestamp } : {}),
@@ -144,7 +154,7 @@ export async function deliver(o: Outgoing, after?: Promise<void>) {
     sent.avatar = mine?.avatar ?? me.avatar;
     append(o.channelId, sent);
     if (isDmKey(o.channelId)) noteDmMessage(o.channelId.slice(3), sent);
-    else setPreview(o.channelId, `${sent.name}：${plainContent(sent.type, sent.content, sent.attachment)}`);
+    else setPreview(o.channelId, `${sent.name}：${plainContent(sent.type, sent.content, sent.attachment, sent.item, { sticker: sent.sticker, oopz: platform === "oopz" })}`);
     patchOutgoing(o.channelId, o.localId, null);
     fileBodies.delete(o.localId);
   } catch (e) {
