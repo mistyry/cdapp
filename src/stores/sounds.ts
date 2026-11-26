@@ -41,7 +41,8 @@ export async function syncSounds() {
   const progress = new Channel<{ done: number; total: number }>();
   progress.onmessage = (p) => setSounds({ stage: p.total > 0 && p.done < p.total ? "downloading" : "checking", done: p.done, total: p.total });
   void retryShareSdk();
-  await Promise.all([api.soundSync(progress).catch(() => {}), api.denoiseSync().catch(() => {})]);
+  void api.denoiseSync().catch(() => {});
+  await api.soundSync(progress).catch(() => {});
   setSounds("stage", "done");
 }
 

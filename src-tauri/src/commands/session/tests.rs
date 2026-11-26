@@ -56,6 +56,7 @@ fn shared_oopz_device_id_reuses_pending_id_and_resets() {
 
 #[tokio::test]
 async fn finish_qr_poll_validates_me_before_persisting_token() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     let state = Mutex::new(AppState::default());
     let saved = Mutex::new(Vec::<String>::new());
 
@@ -196,6 +197,7 @@ async fn resolve_oopz_profile_retries_transient_error_and_rejects_unauthorized()
 
 #[tokio::test]
 async fn oopz_restore_persists_refreshed_cred_on_transient_failure_and_clears_unauthorized() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     let cred = OopzCredential {
         uid: "u1".into(),
         signature: "old-sig".into(),
@@ -269,6 +271,7 @@ async fn oopz_restore_persists_refreshed_cred_on_transient_failure_and_clears_un
 
 #[tokio::test]
 async fn oopz_restore_ignores_superseded_result() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     let cred = OopzCredential {
         uid: "u1".into(),
         signature: "old-sig".into(),
@@ -347,6 +350,7 @@ async fn stop_test_if_logged_out_only_stops_when_all_platforms_logged_out() {
 
 #[tokio::test]
 async fn oopz_restore_serialized_serializes_concurrent_restores() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     let restore_lock = tokio::sync::Mutex::new(());
     let initial = OopzCredential {
         uid: "u1".into(),

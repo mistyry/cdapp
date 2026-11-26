@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use super::super::{AppState, VoiceState, lock};
-use super::denoise::need_license;
+use super::denoise::need_auth;
 use crate::audio::capture::{InputDevice, Source};
 use crate::audio::output::{self, OutputDevice};
 use crate::error::{AppError, AppResult};
@@ -229,7 +229,7 @@ pub(super) async fn mic_test(
         slot.test_generation
     };
     if on {
-        need_license(&app, state, voice).await;
+        need_auth(&app, state, voice).await;
         let mut slot = voice.0.lock().await;
         if generation != slot.test_generation {
             return Ok(());
@@ -242,7 +242,7 @@ pub(super) async fn mic_test(
         if slot.session.as_ref().is_some_and(|s| !s.is_finished()) {
             return Err(AppError::Other("语音通话中无法测试麦克风".into()));
         }
-        crate::audio::denoise::retry_kook();
+        crate::audio::denoise::retry_agora();
         let (a, b) = (app.clone(), app);
         slot.test = Some(crate::audio::loopback::Loopback::start(
             slot.input.clone(),

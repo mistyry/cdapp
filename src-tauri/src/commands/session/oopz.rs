@@ -2,7 +2,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 
-use super::super::{AppState, VoiceState, lock, stop_oopz_gateway, stop_share};
+use super::super::{AppState, VoiceState, lock, stop_oopz_gateway, stop_share, sync_denoise_auth};
 use super::kook::take_platform_voice_on_logout;
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{DEFAULT_HOST, OopzApi, OopzLoginResult, OopzProfile};
@@ -128,6 +128,7 @@ async fn complete_oopz_login(
     s.oopz_gen = s.oopz_gen.wrapping_add(1);
     s.oopz = Some(OopzSession { cred });
     s.active_platform = Some(Platform::Oopz);
+    sync_denoise_auth(&s);
     Ok(profile)
 }
 
@@ -190,12 +191,14 @@ where
             if s.active_platform.is_none() {
                 s.active_platform = Some(Platform::Oopz);
             }
+            sync_denoise_auth(&s);
             Ok(OopzRestore::Ready { me: profile })
         }
         Err(AppError::Unauthorized(message)) => {
             if s.oopz.is_none() {
                 s.oopz_device_id = None;
                 s.oopz_gen = s.oopz_gen.wrapping_add(1);
+                sync_denoise_auth(&s);
                 clear_disk()?;
             }
             Ok(OopzRestore::Expired { message })
@@ -299,6 +302,7 @@ pub(super) async fn logout(
         if s.active_platform == Some(Platform::Oopz) {
             s.active_platform = s.token.as_ref().map(|_| Platform::Kook);
         }
+        sync_denoise_auth(&s);
         (old, s.token.is_none(), crate::oopz::auth::clear())
     };
     let old_voice = {

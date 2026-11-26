@@ -31,14 +31,14 @@ mock.module("@tauri-apps/api/event", () => ({
   },
   emit: async () => {},
 }));
-const { startMicTest, stopMicTest, micTest, resetVoice, joinVoice, leaveVoice, voice, kookFallback, clearKookFallback, watchDenoiseFallback } = await import("../voice");
+const { startMicTest, stopMicTest, micTest, resetVoice, joinVoice, leaveVoice, voice, DENOISE_MODES, denoiseMode, agoraFallback, clearAgoraFallback, watchDenoiseFallback } = await import("../voice");
 
 beforeEach(async () => {
   invokeImpl = async () => {};
   failJoin = false;
   joins = 0;
   listenImpl = async () => () => {};
-  clearKookFallback();
+  clearAgoraFallback();
   await stopMicTest();
   calls.length = 0;
 });
@@ -117,19 +117,24 @@ test("等待停止测试时取消加入不会发出迟到加入", async () => {
   expect(micTest.on).toBe(false);
 });
 
-test("denoise://fallback 置位 kookFallback 且 clearKookFallback 清零", async () => {
+test("降噪默认选中 Agora 降噪且 denoise://fallback 置位 agoraFallback", async () => {
+  expect(DENOISE_MODES).toEqual([
+    { id: "agora", name: "Agora 降噪" },
+    { id: "rnnoise", name: "RNNoise" },
+  ]);
+  expect(denoiseMode()).toBe("agora");
   await watchDenoiseFallback();
-  expect(kookFallback()).toBe(false);
-  onDenoiseFallback!({ payload: "未登录 KOOK" });
-  expect(kookFallback()).toBe(true);
-  clearKookFallback();
-  expect(kookFallback()).toBe(false);
+  expect(agoraFallback()).toBe(false);
+  onDenoiseFallback!({ payload: "未登录账号" });
+  expect(agoraFallback()).toBe(true);
+  clearAgoraFallback();
+  expect(agoraFallback()).toBe(false);
 });
 
-test("startMicTest 重置 kookFallback 并在开启麦克风前注册 denoise://fallback", async () => {
+test("startMicTest 重置 agoraFallback 并在开启麦克风前注册 denoise://fallback", async () => {
   await watchDenoiseFallback();
-  onDenoiseFallback!({ payload: "未登录 KOOK" });
-  expect(kookFallback()).toBe(true);
+  onDenoiseFallback!({ payload: "未登录账号" });
+  expect(agoraFallback()).toBe(true);
 
   let fallbackRegisteredAtStart = false;
   invokeImpl = (args) => {
@@ -138,12 +143,24 @@ test("startMicTest 重置 kookFallback 并在开启麦克风前注册 denoise://
   };
 
   const starting = startMicTest();
-  expect(kookFallback()).toBe(false);
+  expect(agoraFallback()).toBe(false);
   await starting;
   expect(fallbackRegisteredAtStart).toBe(true);
 
-  onDenoiseFallback!({ payload: "未登录 KOOK" });
-  expect(kookFallback()).toBe(true);
-  clearKookFallback();
-  expect(kookFallback()).toBe(false);
+  onDenoiseFallback!({ payload: "未登录账号" });
+  expect(agoraFallback()).toBe(true);
+  clearAgoraFallback();
+  expect(agoraFallback()).toBe(false);
+});
+
+test("joinVoice 在调用 voice_join 前已注册 denoise://fallback 并清除回退状态", async () => {
+  await watchDenoiseFallback();
+  onDenoiseFallback!({ payload: "未登录账号" });
+  expect(agoraFallback()).toBe(true);
+  await joinVoice("ch-agora");
+  expect(agoraFallback()).toBe(false);
+  expect(typeof onDenoiseFallback).toBe("function");
+  onDenoiseFallback!({ payload: "模块加载失败" });
+  expect(agoraFallback()).toBe(true);
+  await leaveVoice();
 });

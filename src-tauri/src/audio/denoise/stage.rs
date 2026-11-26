@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use super::{BLOCK, Denoise, Denoiser, Mode, broken};
+use super::{BLOCK, Denoise, Denoiser, Mode, broken, is_authorized};
 
 pub(super) const RNN_FRAME: usize = nnnoiseless::FRAME_SIZE;
 const MUTED_LOG: usize = 48_000 * 2;
@@ -71,7 +71,7 @@ impl Stage {
         }
         match want {
             None => {}
-            Some(Mode::Kook) => self.kook(samples),
+            Some(Mode::Agora) => self.agora(samples),
             Some(Mode::Rnnoise) => self.rnnoise(samples),
         }
     }
@@ -103,12 +103,13 @@ impl Stage {
         }
     }
 
-    fn kook(&mut self, samples: &mut Vec<f32>) {
-        if self.inst.is_some() && broken() {
+    fn agora(&mut self, samples: &mut Vec<f32>) {
+        if self.inst.is_some() && (broken() || !is_authorized()) {
             self.drop_inst();
         }
         if self.inst.is_none()
             && !broken()
+            && is_authorized()
             && let Some(d) = self
                 .shared
                 .0
@@ -141,7 +142,7 @@ impl Stage {
                 self.muted += BLOCK;
             } else if loud {
                 if self.muted_logged {
-                    log::info!("KOOK AI 降噪输出恢复，此前全零 {}ms", self.muted / 48);
+                    log::info!("Agora 降噪输出恢复，此前全零 {}ms", self.muted / 48);
                 }
                 self.muted = 0;
                 self.muted_logged = false;
@@ -153,7 +154,7 @@ impl Stage {
             self.shared.fail(&e);
         } else if self.muted >= MUTED_LOG && !self.muted_logged {
             self.muted_logged = true;
-            log::warn!("KOOK AI 降噪输入有声而输出持续为零 {}ms", self.muted / 48);
+            log::warn!("Agora 降噪输入有声而输出持续为零 {}ms", self.muted / 48);
         }
     }
 }

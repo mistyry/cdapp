@@ -65,7 +65,7 @@ pub async fn sound_sync(
 
 #[tauri::command]
 pub async fn denoise_sync() -> AppResult<()> {
-    crate::kook::denoise_asset::sync(&Api::new(None)?).await
+    crate::audio::denoise::sync().await
 }
 
 #[tauri::command]

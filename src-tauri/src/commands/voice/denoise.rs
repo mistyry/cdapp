@@ -1,41 +1,35 @@
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
-use super::super::{AppState, VoiceSlot, VoiceState, lock, resolve_platform};
+use super::super::{AppState, VoiceSlot, VoiceState, lock, sync_denoise_auth};
 use crate::audio::denoise::{Denoise, Mode};
 use crate::error::AppResult;
-use crate::platform::Platform;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DenoisePlan {
     None,
-    EnsureKook,
+    UseAgora,
     FallbackRnnoise,
 }
 
-pub(super) fn plan_denoise(
-    kook_logged: bool,
-    platform: Platform,
-    on: bool,
-    mode: Mode,
-) -> DenoisePlan {
-    if !on || mode != Mode::Kook {
+pub(super) fn plan_denoise(any_logged: bool, on: bool, mode: Mode) -> DenoisePlan {
+    if !on || mode != Mode::Agora {
         return DenoisePlan::None;
     }
-    if kook_logged && platform == Platform::Kook {
-        DenoisePlan::EnsureKook
+    if any_logged {
+        DenoisePlan::UseAgora
     } else {
         DenoisePlan::FallbackRnnoise
     }
 }
 
-fn denoise_fallback_reason(kook_logged: bool) -> &'static str {
-    if kook_logged {
-        "当前平台不支持 KOOK 降噪"
-    } else {
-        "未登录 KOOK"
-    }
+pub(super) fn refresh_denoise_auth(state: &Mutex<AppState>) -> bool {
+    lock(state).is_ok_and(|s| sync_denoise_auth(&s))
+}
+
+pub(super) fn still_wants_agora(slot: &VoiceSlot) -> bool {
+    slot.denoise.mode() == Mode::Agora && (slot.denoise.on() || !slot.denoised.is_empty())
 }
 
 fn emit_denoise_fallback(app: &AppHandle, reason: &str) {
@@ -44,57 +38,55 @@ fn emit_denoise_fallback(app: &AppHandle, reason: &str) {
     }
 }
 
-fn apply_fallback_rnnoise(kook_logged: bool, on_fallback: impl FnOnce(&str)) {
-    crate::audio::denoise::set_license(None);
-    on_fallback(denoise_fallback_reason(kook_logged));
-}
-
-pub(super) fn apply_denoise_prefetch_with(
-    kook_logged: bool,
-    platform: Platform,
-    on: bool,
-    mode: Mode,
-    ensure: impl FnOnce(Mode),
-    on_fallback: impl FnOnce(&str),
-) {
-    match plan_denoise(kook_logged, platform, on, mode) {
-        DenoisePlan::None => {}
-        DenoisePlan::EnsureKook => ensure(mode),
-        DenoisePlan::FallbackRnnoise => apply_fallback_rnnoise(kook_logged, on_fallback),
+fn ensure_ready_bg(app: AppHandle) {
+    if crate::audio::denoise::ready() {
+        return;
     }
-}
-
-pub(super) fn apply_denoise_prefetch(
-    kook_logged: bool,
-    platform: Platform,
-    on: bool,
-    mode: Mode,
-    ensure: impl FnOnce(Mode),
-    app: &AppHandle,
-) {
-    apply_denoise_prefetch_with(kook_logged, platform, on, mode, ensure, |reason| {
-        emit_denoise_fallback(app, reason);
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::audio::denoise::sync().await {
+            log::warn!("Agora 降噪模块加载失败：{e}");
+            let active = match app.try_state::<VoiceState>() {
+                Some(voice) => {
+                    let slot = voice.0.lock().await;
+                    still_wants_agora(&slot)
+                }
+                None => true,
+            };
+            if active {
+                emit_denoise_fallback(&app, &e.to_string());
+            }
+        }
     });
 }
 
-pub(super) async fn need_license(app: &AppHandle, state: &Mutex<AppState>, voice: &VoiceState) {
-    let (platform, d) = {
-        let slot = voice.0.lock().await;
-        let p = slot
-            .current_platform()
-            .or_else(|| resolve_platform(state, None).ok())
-            .unwrap_or_default();
-        (p, slot.denoise.clone())
-    };
-    let kook_logged = lock(state).is_ok_and(|s| s.token.is_some());
-    apply_denoise_prefetch(
-        kook_logged,
-        platform,
-        d.on(),
-        d.mode(),
-        |m| Platform::Kook.backend().prefetch_denoise_license(state, m),
-        app,
+pub(super) fn apply_denoise_auth_with(
+    any_logged: bool,
+    on: bool,
+    mode: Mode,
+    ensure_ready: impl FnOnce(),
+    on_fallback: impl FnOnce(&str),
+) {
+    match plan_denoise(any_logged, on, mode) {
+        DenoisePlan::None => {}
+        DenoisePlan::UseAgora => ensure_ready(),
+        DenoisePlan::FallbackRnnoise => on_fallback("未登录账号"),
+    }
+}
+
+pub(super) fn apply_denoise_auth(any_logged: bool, on: bool, mode: Mode, app: &AppHandle) {
+    apply_denoise_auth_with(
+        any_logged,
+        on,
+        mode,
+        || ensure_ready_bg(app.clone()),
+        |reason| emit_denoise_fallback(app, reason),
     );
+}
+
+pub(super) async fn need_auth(app: &AppHandle, state: &Mutex<AppState>, voice: &VoiceState) {
+    let d = voice.0.lock().await.denoise.clone();
+    let any_logged = refresh_denoise_auth(state);
+    apply_denoise_auth(any_logged, d.on(), d.mode(), app);
 }
 
 pub fn watch_denoise(app: &AppHandle, denoise: &Denoise) {
@@ -112,10 +104,10 @@ pub(super) async fn set_peer_denoise_with(
     on: bool,
     state: &Mutex<AppState>,
     voice: &VoiceState,
-    ensure: impl FnOnce(Platform, Mode),
+    ensure_ready: impl FnOnce(),
     on_fallback: impl FnOnce(&str),
 ) -> AppResult<()> {
-    let (live_platform, mode) = {
+    let mode = {
         let mut slot = voice.0.lock().await;
         if on {
             slot.denoised.insert(user_id.clone());
@@ -125,21 +117,17 @@ pub(super) async fn set_peer_denoise_with(
         if let Some(s) = slot.session.as_ref().filter(|s| !s.is_finished()) {
             s.control().set_peer_denoise(user_id, on);
         }
-        (slot.current_platform(), slot.denoise.mode())
+        slot.denoise.mode()
     };
     if on {
-        let platform = live_platform
-            .or_else(|| resolve_platform(state, None).ok())
-            .unwrap_or_default();
-        let kook_logged = lock(state)?.token.is_some();
-        apply_denoise_prefetch_with(
-            kook_logged,
-            platform,
-            true,
-            mode,
-            |m| ensure(platform, m),
-            on_fallback,
-        );
+        let any_logged = {
+            let s = lock(state)?;
+            sync_denoise_auth(&s)
+        };
+        if any_logged && mode == Mode::Agora {
+            crate::audio::denoise::retry_agora();
+        }
+        apply_denoise_auth_with(any_logged, true, mode, ensure_ready, on_fallback);
     }
     Ok(())
 }
@@ -156,7 +144,7 @@ pub(super) async fn set_peer_denoise(
         on,
         state,
         voice,
-        |platform, m| platform.backend().prefetch_denoise_license(state, m),
+        || ensure_ready_bg(app.clone()),
         |reason| emit_denoise_fallback(&app, reason),
     )
     .await
@@ -167,46 +155,46 @@ pub(super) async fn set_denoise_with<E, Fut, F, P>(
     mode: Option<Mode>,
     state: &Mutex<AppState>,
     voice: &VoiceState,
-    ensure_license: E,
+    ensure_ready: E,
     on_fallback: F,
     persist: P,
-) -> AppResult<()>
+) -> AppResult<bool>
 where
-    E: FnOnce(Mode) -> Fut,
+    E: FnOnce() -> Fut,
     Fut: Future<Output = AppResult<()>>,
     F: FnOnce(&str),
     P: FnOnce(&VoiceSlot),
 {
-    let (seq, live_platform, mode, any_on) = {
+    let (seq, mode, any_on) = {
         let mut slot = voice.0.lock().await;
         slot.denoise_seq = slot.denoise_seq.wrapping_add(1);
         (
             slot.denoise_seq,
-            slot.current_platform(),
             mode.unwrap_or_else(|| slot.denoise.mode()),
             on || !slot.denoised.is_empty(),
         )
     };
-    let platform = live_platform
-        .or_else(|| resolve_platform(state, None).ok())
-        .unwrap_or_default();
-    let kook_logged = lock(state)?.token.is_some();
-    match plan_denoise(kook_logged, platform, any_on, mode) {
+    let any_logged = {
+        let s = lock(state)?;
+        sync_denoise_auth(&s)
+    };
+    let plan = plan_denoise(any_logged, any_on, mode);
+    match plan {
         DenoisePlan::None => {}
-        DenoisePlan::EnsureKook => {
-            ensure_license(mode).await?;
-        }
-        DenoisePlan::FallbackRnnoise => apply_fallback_rnnoise(kook_logged, on_fallback),
+        DenoisePlan::UseAgora => ensure_ready().await?,
+        DenoisePlan::FallbackRnnoise => on_fallback("未登录账号"),
     }
     let slot = voice.0.lock().await;
     if slot.denoise_seq != seq {
-        return Ok(());
+        return Ok(false);
     }
-    crate::audio::denoise::retry_kook();
+    if plan == DenoisePlan::UseAgora {
+        crate::audio::denoise::retry_agora();
+    }
     slot.denoise.set_mode(mode);
     slot.denoise.set(on);
     persist(&slot);
-    Ok(())
+    Ok(plan == DenoisePlan::UseAgora)
 }
 
 pub(super) async fn set_denoise(
@@ -216,14 +204,18 @@ pub(super) async fn set_denoise(
     state: &Mutex<AppState>,
     voice: &VoiceState,
 ) -> AppResult<()> {
-    set_denoise_with(
+    let want_agora = set_denoise_with(
         on,
         mode,
         state,
         voice,
-        |m| Platform::Kook.backend().ensure_denoise_license(state, m),
+        || async { Ok(()) },
         |reason| emit_denoise_fallback(&app, reason),
         VoiceSlot::persist,
     )
-    .await
+    .await?;
+    if want_agora {
+        ensure_ready_bg(app);
+    }
+    Ok(())
 }

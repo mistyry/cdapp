@@ -1,7 +1,8 @@
 import { reconcile } from "solid-js/store";
 import { readAccount, writeAccount } from "../../lib/accountState";
 import { api, errorText } from "../../lib/api";
-import { SHARE_VOLUME_MAX, output, setMic, setOutput, volumeOf, vt } from "./state";
+import { watchDenoiseFallback } from "./denoise";
+import { SHARE_VOLUME_MAX, output, setAgoraFallback, setMic, setOutput, volumeOf, vt } from "./state";
 
 export function parseVolumes(v: unknown): Record<string, number> {
   const out: Record<string, number> = {};
@@ -58,6 +59,11 @@ export const peerDenoised = (id: string) => output.denoised[id] === true;
 export async function setPeerDenoise(id: string, on: boolean) {
   setOutput("denoised", id, on);
   if (vt.volumeOwner) writeAccount(vt.volumeOwner, "peerDenoise", Object.keys(output.denoised).filter((k) => output.denoised[k]));
+  if (on) {
+    setAgoraFallback(false);
+    await watchDenoiseFallback().catch(() => {});
+    if (output.denoised[id] !== true) return;
+  }
   await api.voiceSetPeerDenoise(id, on).catch((e) => {
     setOutput("denoised", id, !on);
     setOutput({ message: errorText(e) });

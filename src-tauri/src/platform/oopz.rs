@@ -23,7 +23,6 @@ use super::{
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
-use crate::audio::denoise::Mode;
 use crate::commands::{AppState, emit_session_expired, expire_oopz, lock, stop_voice_for};
 use crate::error::{AppError, AppResult};
 use crate::oopz::voice::{OopzVoiceContext, start_with as start_oopz_voice};
@@ -59,8 +58,6 @@ impl VoiceStarter for OopzVoiceStarter {
         }
         Ok(())
     }
-
-    fn prefetch_denoise_license(&self, _mode: Mode) {}
 
     fn unauthorized_handler(&self, app: AppHandle) -> Box<dyn Fn(String) + Send + Sync> {
         let uid = self.ctx.self_uid.clone();
@@ -352,12 +349,6 @@ impl PlatformBackend for OopzBackend {
 
     fn capture_account_guard(&self, state: &Mutex<AppState>) -> AppResult<AccountGuard> {
         voice::capture_account_guard(state)
-    }
-
-    fn prefetch_denoise_license(&self, _state: &Mutex<AppState>, _mode: Mode) {}
-
-    async fn ensure_denoise_license(&self, _state: &Mutex<AppState>, mode: Mode) -> AppResult<()> {
-        voice::ensure_denoise_license(mode)
     }
 
     #[cfg(windows)]

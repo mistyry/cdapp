@@ -3,15 +3,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::{
-    AccountGuard, ChannelKind, GuildMutes, MuteKind, PreparedVoice, oopz_unavailable,
-};
+use super::super::{AccountGuard, ChannelKind, GuildMutes, MuteKind, PreparedVoice};
 #[cfg(windows)]
 use super::super::{PreparedShare, PreparedWatch};
 use super::guild::{channels, resolve_area_id};
 use super::parse::{int_field, str_field};
 use super::{OopzAccountGuard, OopzVoiceStarter};
-use crate::audio::denoise::Mode;
 use crate::commands::{AppState, expire_oopz, lock, oopz_api_and_cache, with_oopz, with_oopz_api};
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{OopzApi, OopzProfile};
@@ -84,13 +81,6 @@ pub(super) fn capture_account_guard(state: &Mutex<AppState>) -> AppResult<Accoun
         uid: cred.uid.clone(),
         signature: cred.signature.clone(),
     }))
-}
-
-pub(super) fn ensure_denoise_license(mode: Mode) -> AppResult<()> {
-    if mode == Mode::Rnnoise {
-        return Ok(());
-    }
-    Err(oopz_unavailable())
 }
 
 #[cfg(windows)]

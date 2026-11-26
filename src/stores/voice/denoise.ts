@@ -1,12 +1,12 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, type DenoiseMode } from "../../lib/api";
-import { denoise, denoiseMode, setDenoiseModeState, setDenoiseState, setKookFallback, setMic, vt } from "./state";
+import { denoise, denoiseMode, setAgoraFallback, setDenoiseModeState, setDenoiseState, setMic, vt } from "./state";
 
 let denoiseFallbackListening: Promise<UnlistenFn> | null = null;
 
 export function watchDenoiseFallback() {
   denoiseFallbackListening ??= listen<string>("denoise://fallback", () => {
-    setKookFallback(true);
+    setAgoraFallback(true);
   }).catch((e) => {
     denoiseFallbackListening = null;
     throw e;
@@ -19,7 +19,7 @@ export async function applyDenoise(on: boolean, mode: DenoiseMode) {
   const prev = [denoise(), denoiseMode()] as const;
   setDenoiseState(on);
   setDenoiseModeState(mode);
-  setKookFallback(false);
+  setAgoraFallback(false);
   try {
     await watchDenoiseFallback().catch(() => {});
     if (my !== vt.denoiseSeq) return;

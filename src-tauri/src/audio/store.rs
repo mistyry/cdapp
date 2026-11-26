@@ -39,7 +39,7 @@ impl Default for AudioPrefs {
             muted: false,
             deafened: false,
             denoise: false,
-            denoise_mode: super::denoise::Mode::Kook,
+            denoise_mode: super::denoise::Mode::Agora,
             push_to_talk: false,
         }
     }
@@ -115,6 +115,19 @@ mod tests {
         assert_eq!(p.gain, MAX_GAIN);
         assert_eq!(p.master, 50);
         assert!(!p.push_to_talk);
+        assert_eq!(p.denoise_mode, super::super::denoise::Mode::Agora);
+        assert_eq!(
+            AudioPrefs::parse(br#"{"denoiseMode":"kook"}"#).denoise_mode,
+            super::super::denoise::Mode::Agora
+        );
+        assert_eq!(
+            AudioPrefs::parse(br#"{"denoiseMode":"agora"}"#).denoise_mode,
+            super::super::denoise::Mode::Agora
+        );
+        assert_eq!(
+            AudioPrefs::parse(br#"{"denoiseMode":"rnnoise"}"#).denoise_mode,
+            super::super::denoise::Mode::Rnnoise
+        );
         assert!(AudioPrefs::parse(br#"{"pushToTalk":true}"#).push_to_talk);
         assert!(!AudioPrefs::parse(br#"{"pushToTalk":"x"}"#).push_to_talk);
     }

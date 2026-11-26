@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use wasmtime::{Engine, Module, Result};
 
+pub mod asset;
 #[cfg(test)]
 pub mod real;
 mod stage;
@@ -16,33 +17,34 @@ mod stage;
 mod tests;
 mod wasm;
 
+pub use self::asset::sync;
 pub use self::stage::Stage;
 pub use self::wasm::Denoiser;
 
 pub const BLOCK: usize = 128;
 
 pub(super) static MODULE: OnceLock<(Engine, Module)> = OnceLock::new();
-pub(super) static LICENSE: Mutex<Option<String>> = Mutex::new(None);
+pub(super) static AUTHORIZED: AtomicBool = AtomicBool::new(false);
 pub(super) static BROKEN: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[must_use]
 pub fn broken() -> bool {
     BROKEN.load(Ordering::SeqCst)
 }
 
-pub fn retry_kook() {
+pub fn retry_agora() {
     BROKEN.store(false, Ordering::SeqCst);
 }
 
-pub fn set_license(cert: Option<String>) {
-    if let Ok(mut l) = LICENSE.lock() {
-        *l = cert;
-    }
+pub fn set_authorized(on: bool) {
+    AUTHORIZED.store(on, Ordering::SeqCst);
 }
 
 #[must_use]
-pub fn has_license() -> bool {
-    LICENSE.lock().is_ok_and(|l| l.is_some())
+pub fn is_authorized() -> bool {
+    AUTHORIZED.load(Ordering::SeqCst)
 }
 
 #[allow(clippy::missing_errors_doc)]
@@ -67,17 +69,17 @@ pub enum Mode {
     Rnnoise,
     #[default]
     #[serde(other)]
-    Kook,
+    Agora,
 }
 
 impl Mode {
     fn from_u8(v: u8) -> Self {
-        if v == 1 { Self::Rnnoise } else { Self::Kook }
+        if v == 1 { Self::Rnnoise } else { Self::Agora }
     }
 
     fn as_u8(self) -> u8 {
         match self {
-            Self::Kook => 0,
+            Self::Agora => 0,
             Self::Rnnoise => 1,
         }
     }
@@ -148,7 +150,7 @@ impl Denoise {
         if BROKEN.swap(true, Ordering::SeqCst) {
             return;
         }
-        log::warn!("KOOK AI 降噪故障，改用 RNNoise：{e:#}");
+        log::warn!("Agora 降噪故障，改用 RNNoise：{e:#}");
         if let Ok(h) = self.0.on_fail.lock()
             && let Some(h) = h.as_ref()
         {
@@ -158,11 +160,11 @@ impl Denoise {
 
     pub fn maintain(&self) {
         if !self.on()
-            || self.mode() != Mode::Kook
+            || self.mode() != Mode::Agora
             || broken()
             || self.0.armed.load(Ordering::SeqCst)
             || !ready()
-            || !has_license()
+            || !is_authorized()
         {
             return;
         }
@@ -171,7 +173,7 @@ impl Denoise {
         }
         match Denoiser::new() {
             Ok(d) => {
-                log::info!("KOOK AI 降噪实例已就绪");
+                log::info!("Agora 降噪实例已就绪");
                 if let Ok(mut s) = self.0.slot.lock() {
                     *s = Some(d);
                 }

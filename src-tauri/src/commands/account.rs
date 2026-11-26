@@ -22,11 +22,16 @@ pub(crate) fn lock(state: &Mutex<AppState>) -> AppResult<std::sync::MutexGuard<'
         .map_err(|_| AppError::Other("状态锁损坏".into()))
 }
 
+pub(crate) fn sync_denoise_auth(s: &AppState) -> bool {
+    let logged = s.token.is_some() || s.oopz.is_some();
+    crate::audio::denoise::set_authorized(logged);
+    logged
+}
+
 pub(crate) fn reset(s: &mut AppState) {
     if let Some(stop) = s.gateway_stop.take() {
         let _ = stop.send(true);
     }
-    crate::audio::denoise::set_license(None);
     let oopz = s.oopz.take();
     let oopz_device_id = s.oopz_device_id.take();
     let oopz_gen = s.oopz_gen;
@@ -47,6 +52,7 @@ pub(crate) fn reset(s: &mut AppState) {
         active_platform,
         ..AppState::default()
     };
+    sync_denoise_auth(s);
 }
 
 pub(crate) fn expire(state: &Mutex<AppState>, token: &str) -> bool {
@@ -103,6 +109,7 @@ pub(crate) fn expire_oopz(state: &Mutex<AppState>, uid: &str, signature: &str) -
     if s.active_platform == Some(crate::platform::Platform::Oopz) {
         s.active_platform = s.token.as_ref().map(|_| crate::platform::Platform::Kook);
     }
+    sync_denoise_auth(&s);
     if let Err(e) = crate::oopz::auth::clear() {
         log::warn!("清除凭据失败：{e}");
     }

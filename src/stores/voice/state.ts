@@ -69,13 +69,13 @@ export const [mic, setMic] = createStore<Mic>({ muted: false, ...MIC_IDLE });
 export const MIC_WARN_STATUSES: MicStatus[] = ["denied", "no_device", "device_lost", "error"];
 
 export const DENOISE_MODES: { id: DenoiseMode; name: string }[] = [
-  { id: "kook", name: "KOOK AI 降噪 2.0" },
+  { id: "agora", name: "Agora 降噪" },
   { id: "rnnoise", name: "RNNoise" },
 ];
 export const [denoise, setDenoiseState] = createSignal(false);
-export const [denoiseMode, setDenoiseModeState] = createSignal<DenoiseMode>("kook");
-export const [kookFallback, setKookFallback] = createSignal(false);
-export const clearKookFallback = () => setKookFallback(false);
+export const [denoiseMode, setDenoiseModeState] = createSignal<DenoiseMode>("agora");
+export const [agoraFallback, setAgoraFallback] = createSignal(false);
+export const clearAgoraFallback = () => setAgoraFallback(false);
 
 export type Out = {
   deafened: boolean;

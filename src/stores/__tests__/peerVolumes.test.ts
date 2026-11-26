@@ -152,5 +152,14 @@ test("修改降噪模型不改变开关，设置页与语音栏共用同一状�
   expect(denoise()).toBe(false);
   const c = calls.filter((x) => x.cmd === "voice_set_denoise").pop()!;
   expect(c.args).toEqual({ on: false, mode: "rnnoise" });
-  await setDenoiseMode("kook");
+  await setDenoiseMode("agora");
+  expect(denoiseMode()).toBe("agora");
+});
+
+test("开启成员降噪清除 agoraFallback 并在调用后端前注册回退监听", async () => {
+  const { setPeerDenoise, setAgoraFallback, agoraFallback } = await import("../voice");
+  setAgoraFallback(true);
+  await setPeerDenoise("u9", true);
+  expect(agoraFallback()).toBe(false);
+  expect(calls.some((c) => c.cmd === "voice_set_peer_denoise" && c.args.userId === "u9" && c.args.on === true)).toBe(true);
 });

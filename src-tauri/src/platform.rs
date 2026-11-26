@@ -18,14 +18,11 @@ pub use types::{
     VoiceUser,
 };
 
-use crate::audio::denoise::Mode;
 use crate::commands::AppState;
 use crate::error::{AppError, AppResult};
 #[cfg(windows)]
 use crate::share::signaling::{ShareSignaling, Vendor};
 use crate::voice::{MicPrefs, Sink, VoiceSession};
-
-const OOPZ_UNAVAILABLE: &str = "OOPZ 暂未接入";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,7 +72,6 @@ pub(crate) type UploadProgress = Box<dyn Fn(u64, u64) + Send + Sync>;
 
 pub(crate) trait VoiceStarter: Send {
     fn still_valid(&self, state: &Mutex<AppState>) -> AppResult<()>;
-    fn prefetch_denoise_license(&self, mode: Mode);
     fn unauthorized_handler(&self, app: AppHandle) -> Box<dyn Fn(String) + Send + Sync>;
     fn start(
         self: Box<Self>,
@@ -290,10 +286,6 @@ pub(crate) trait PlatformBackend: Send + Sync {
 
     fn capture_account_guard(&self, state: &Mutex<AppState>) -> AppResult<AccountGuard>;
 
-    fn prefetch_denoise_license(&self, state: &Mutex<AppState>, mode: Mode);
-
-    async fn ensure_denoise_license(&self, state: &Mutex<AppState>, mode: Mode) -> AppResult<()>;
-
     #[cfg(windows)]
     async fn prepare_share(
         &self,
@@ -353,10 +345,6 @@ pub(crate) trait PlatformBackend: Send + Sync {
     fn system_sound_file(&self, name: &str) -> Option<PathBuf>;
 
     async fn item_sound_file(&self, item: u64) -> AppResult<Option<PathBuf>>;
-}
-
-pub(super) fn oopz_unavailable() -> AppError {
-    AppError::Other(OOPZ_UNAVAILABLE.into())
 }
 
 static KOOK: kook::KookBackend = kook::KookBackend;
@@ -424,17 +412,6 @@ mod tests {
             b.capture_account_guard(&state),
             Err(AppError::NotLoggedIn)
         ));
-        b.prefetch_denoise_license(&state, Mode::Kook);
-        b.ensure_denoise_license(&state, Mode::Rnnoise)
-            .await
-            .unwrap();
-        assert_eq!(
-            b.ensure_denoise_license(&state, Mode::Kook)
-                .await
-                .unwrap_err()
-                .to_string(),
-            OOPZ_UNAVAILABLE
-        );
         #[cfg(windows)]
         {
             assert!(matches!(
@@ -497,17 +474,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kook_backend_allows_rnnoise_without_login_and_checks_login_otherwise() {
+    async fn kook_backend_checks_login_when_logged_out() {
         let state = Mutex::new(AppState::default());
         let b = Platform::Kook.backend();
 
-        b.ensure_denoise_license(&state, Mode::Rnnoise)
-            .await
-            .unwrap();
-        assert!(matches!(
-            b.ensure_denoise_license(&state, Mode::Kook).await,
-            Err(AppError::NotLoggedIn)
-        ));
         assert!(matches!(
             b.golive_allowed(&state).await,
             Err(AppError::NotLoggedIn)

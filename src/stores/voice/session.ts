@@ -12,8 +12,8 @@ import { stopMicTest } from "./micTest";
 import { checkPtt, pttUp, sendTalk } from "./ptt";
 import {
   IDLE, MIC_IDLE, OUT_IDLE, canRejoin, inputMode, mic, micTest, output, pttHeld,
-  setCanGoLive, setDenoiseModeState, setDenoiseState, setInputModeState, setInputs,
-  setKookFallback, setMic, setOutput, setOutputs, setVoice, voice, voiceActive, vt,
+  setAgoraFallback, setCanGoLive, setDenoiseModeState, setDenoiseState, setInputModeState, setInputs,
+  setMic, setOutput, setOutputs, setVoice, voice, voiceActive, vt,
   type VoicePayload,
 } from "./state";
 import { clampVolume } from "./volumes";
@@ -48,7 +48,7 @@ export async function joinVoice(channelId: string, password: string | null = nul
   setCanGoLive(false);
   api.goliveAllowed(p).then((ok) => { if (my === vt.seq) setCanGoLive(ok); }, () => {});
   if (platform === "oopz") void retryShareSdk("oopz");
-  setKookFallback(false);
+  setAgoraFallback(false);
   vt.joining = true;
   vt.wanted = null;
   vt.wantedDeaf = null;
@@ -62,7 +62,7 @@ export async function joinVoice(channelId: string, password: string | null = nul
       await stoppedTest;
       if (my !== vt.seq) return;
     }
-    await ensureListener();
+    await Promise.all([ensureListener(), watchDenoiseFallback().catch(() => {})]);
     if (stoppedTest && my !== vt.seq) return;
     const sent = mic.muted;
     const sentDeaf = output.deafened;
@@ -136,7 +136,7 @@ export function resetVoice() {
   pttUp();
   vt.seq++;
   setCanGoLive(false);
-  setKookFallback(false);
+  setAgoraFallback(false);
   vt.joining = false;
   vt.wanted = null;
   vt.wantedDeaf = null;
@@ -166,7 +166,7 @@ export async function loadAudioPrefs() {
     if (my[3] === vt.outSeq) { vt.outOk = p.output; setOutputs("selected", p.output); }
     if (my[4] === vt.denoiseSeq) {
       setDenoiseState(Boolean(p.denoise));
-      setDenoiseModeState(p.denoiseMode === "rnnoise" ? "rnnoise" : "kook");
+      setDenoiseModeState(p.denoiseMode === "rnnoise" ? "rnnoise" : "agora");
     }
     if (typeof p.effectVolume === "number") applyEffectPrefs(p.effectVolume, p.effectsOff ?? []);
     if (!vt.switchesTouched && !voiceActive() && !vt.joining) {

@@ -1,7 +1,7 @@
 import { produce } from "solid-js/store";
 import { api, errorText, setOopzUnauthorizedHandler, setUnauthorizedHandler, type OopzProfile, type Raw } from "../../lib/api";
 import { forgetAccountCache } from "../../lib/accountState";
-import { clearKookFallback, loadPeerVolumes, resetVoice, voice } from "../voice";
+import { clearAgoraFallback, loadPeerVolumes, resetVoice, voice } from "../voice";
 import { loadShareAudio, resetShareAudio } from "../share";
 import { DM_VIEW, loadStageCollapsed, NONE, resetUi, setUi, ui } from "../ui";
 import { resetAccess } from "./access";
@@ -52,6 +52,7 @@ async function enterOopz(prefsOwner = false) {
   if (!profile) return;
   const needGateway = oopzEnteredAccount !== gen;
   oopzEnteredAccount = gen;
+  clearAgoraFallback();
   rememberOopz(profile);
   void loadOpenFolders("oopz", profile.uid);
   if (session.me) void loadRailOrder();
@@ -151,7 +152,7 @@ export async function enter(meRaw?: Raw) {
     me.online = true;
     remember(me);
     kookEnteredAccount = gen;
-    clearKookFallback();
+    clearAgoraFallback();
     setSession({ me, phase: "ready", notice: null, error: null, loginTarget: null });
     void loadOpenFolders("kook", me.id);
     if (session.oopz) void loadRailOrder();
@@ -180,7 +181,7 @@ export async function loginKookComplete(meRaw?: Raw): Promise<boolean> {
       me.online = true;
       remember(me);
       pendingKookRaw = raw;
-      clearKookFallback();
+      clearAgoraFallback();
       setSession({ me, notice: null, error: null });
       return true;
     } catch (e) {
@@ -201,6 +202,7 @@ export function setOopzSession(profile: OopzProfile) {
   st.oopzAccount++;
   oopzEnteredAccount = -1;
   st.oopzLoadedUid = "";
+  clearAgoraFallback();
   rememberOopz(profile);
   setSession({ oopz: profile, oopzNotice: null, error: null });
 }

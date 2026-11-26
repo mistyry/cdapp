@@ -67,7 +67,7 @@ export type ThemeSnapshot = { mode: ThemeMode; revision: number };
 
 export type InputDevice = { id: string; name: string; default: boolean };
 export type AudioPrefs = { input: string | null; output: string | null; gain: number; master: number; effectVolume: number; effectsOff: number[]; muted: boolean; deafened: boolean; denoise?: boolean; denoiseMode?: DenoiseMode; pushToTalk?: boolean };
-export type DenoiseMode = "kook" | "rnnoise";
+export type DenoiseMode = "agora" | "rnnoise";
 
 export type ChannelDto = {
   id: string; name: string; kind: "category" | "text" | "voice" | "article" | "radio" | "unknown"; rawType: number;

@@ -17,14 +17,10 @@ fn push_to_talk_starts_with_closed_gate_and_round_trips() {
     assert!(slot.talk.open());
 }
 
-pub(crate) static LICENSE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn reset_stops_gateway_and_clears_token_preserving_oopz() {
-    let _g = LICENSE_SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::audio::denoise::set_license(Some("cert".into()));
+    let _g = crate::audio::denoise::TEST_LOCK.blocking_lock();
+    crate::audio::denoise::set_authorized(true);
     let (tx, rx) = tokio::sync::watch::channel(false);
     let mut s = AppState {
         token: Some("t".into()),
@@ -52,7 +48,11 @@ fn reset_stops_gateway_and_clears_token_preserving_oopz() {
     assert_eq!(s.oopz.as_ref().map(|o| o.cred.uid.as_str()), Some("u"));
     assert_eq!(s.oopz_device_id.as_deref(), Some("dev"));
     assert_eq!(s.oopz_gen, 3);
-    assert!(!crate::audio::denoise::has_license());
+    assert!(crate::audio::denoise::is_authorized());
+
+    s.oopz = None;
+    reset(&mut s);
+    assert!(!crate::audio::denoise::is_authorized());
 }
 
 #[test]

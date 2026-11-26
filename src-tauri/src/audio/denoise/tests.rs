@@ -1,23 +1,12 @@
 use wasmtime::format_err;
 
 use super::stage::RNN_FRAME;
-use super::wasm::civil;
+use super::wasm::checked_range;
 use super::*;
 
-static SERIAL: Mutex<()> = Mutex::new(());
-
 #[test]
-fn civil_dates() {
-    assert_eq!(civil(0), (1970, 1, 1));
-    assert_eq!(civil(19_723), (2024, 1, 1));
-    assert_eq!(civil(19_782), (2024, 2, 29));
-}
-
-#[test]
-fn kook_without_instance_falls_back_to_rnnoise() {
-    let _g = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+fn agora_without_instance_falls_back_to_rnnoise() {
+    let _g = TEST_LOCK.blocking_lock();
     let d = Denoise::default();
     let mut s = d.stage();
     let mut x = vec![0.5f32; 300];
@@ -32,9 +21,7 @@ fn kook_without_instance_falls_back_to_rnnoise() {
 
 #[test]
 fn child_shares_mode_and_hook() {
-    let _g = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = TEST_LOCK.blocking_lock();
     let d = Denoise::default();
     let hits = Arc::new(Mutex::new(0));
     let h = hits.clone();
@@ -43,11 +30,11 @@ fn child_shares_mode_and_hook() {
     assert!(c.on());
     d.set_mode(Mode::Rnnoise);
     assert_eq!(c.mode(), Mode::Rnnoise);
-    retry_kook();
+    retry_agora();
     c.fail(&format_err!("x"));
     assert_eq!(*hits.lock().unwrap(), 1);
     assert!(broken());
-    retry_kook();
+    retry_agora();
 }
 
 #[test]
@@ -86,31 +73,44 @@ fn rnnoise_keeps_sample_count_and_mode_switch_flushes() {
 
 #[test]
 fn failure_marks_broken_and_notifies_once() {
-    let _g = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _g = TEST_LOCK.blocking_lock();
     let d = Denoise::default();
     let hits = Arc::new(Mutex::new(Vec::new()));
     let h = hits.clone();
     d.on_fail(Box::new(move |r| h.lock().unwrap().push(r)));
     d.set(true);
-    retry_kook();
+    retry_agora();
     d.fail(&format_err!("陷入"));
     assert!(d.on() && broken());
     d.fail(&format_err!("再次"));
     assert_eq!(*hits.lock().unwrap(), vec!["陷入".to_owned()]);
-    retry_kook();
+    retry_agora();
     d.fail(&format_err!("第三次"));
     assert_eq!(hits.lock().unwrap().len(), 2);
-    retry_kook();
+    retry_agora();
 }
 
 #[test]
-fn unknown_mode_falls_back_to_kook() {
-    let m: Mode = serde_json::from_str("\"x\"").unwrap();
-    assert_eq!(m, Mode::Kook);
+fn unknown_and_legacy_modes_map_to_agora() {
+    assert_eq!(
+        serde_json::from_str::<Mode>("\"agora\"").unwrap(),
+        Mode::Agora
+    );
+    assert_eq!(
+        serde_json::from_str::<Mode>("\"kook\"").unwrap(),
+        Mode::Agora
+    );
+    assert_eq!(serde_json::from_str::<Mode>("\"x\"").unwrap(), Mode::Agora);
+    assert_eq!(serde_json::to_string(&Mode::Agora).unwrap(), "\"agora\"");
     assert_eq!(
         serde_json::to_string(&Mode::Rnnoise).unwrap(),
         "\"rnnoise\""
     );
+}
+
+#[test]
+fn checked_range_rejects_negative_and_overflow() {
+    assert_eq!(checked_range(16, 4).unwrap(), 16..20);
+    assert!(checked_range(-1, 4).is_err());
+    assert!(checked_range(1, usize::MAX).is_err());
 }

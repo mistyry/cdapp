@@ -7,7 +7,7 @@ use super::super::{
     AppState, VoiceSlot, VoiceState, lock, resolve_platform_for_channel,
     resolve_platform_for_guild, stop_share,
 };
-use super::denoise::apply_denoise_prefetch;
+use super::denoise::{apply_denoise_auth, refresh_denoise_auth};
 use super::prefs::mic_source;
 use crate::audio::output::{self, Deafen};
 use crate::error::{AppError, AppResult};
@@ -89,7 +89,6 @@ pub(super) async fn join(
         return Err(AppError::Cancelled);
     }
     prepared.still_valid(state)?;
-    let kook_logged = lock(state)?.token.is_some();
     slot.generation += 1;
     let generation = slot.generation;
     slot.talk.set(!slot.push_to_talk);
@@ -148,17 +147,11 @@ pub(super) async fn join(
         password: password.filter(|p| !p.is_empty()),
         ..MicPrefs::default()
     };
-    crate::audio::denoise::retry_kook();
+    crate::audio::denoise::retry_agora();
     let peers_denoised = !slot.denoised.is_empty();
     let mode = slot.denoise.mode();
-    apply_denoise_prefetch(
-        kook_logged,
-        target_platform,
-        slot.denoise.on() || peers_denoised,
-        mode,
-        |m| prepared.prefetch_denoise_license(m),
-        &app,
-    );
+    let any_logged = refresh_denoise_auth(state);
+    apply_denoise_auth(any_logged, slot.denoise.on() || peers_denoised, mode, &app);
     slot.session = Some(prepared.start(channel_id, generation, sink, mic));
     Ok(generation)
 }

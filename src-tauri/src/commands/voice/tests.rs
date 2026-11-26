@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use super::denoise::{
-    DenoisePlan, apply_denoise_prefetch_with, plan_denoise, set_denoise_with, set_peer_denoise_with,
+    DenoisePlan, apply_denoise_auth_with, plan_denoise, refresh_denoise_auth, set_denoise_with,
+    set_peer_denoise_with, still_wants_agora,
 };
 use super::ops::leave_voice_slot;
 use super::prefs::AnyAccountGuard;
-use crate::audio::denoise::Mode;
-use crate::commands::tests::LICENSE_SERIAL;
+use crate::audio::denoise::{Mode, TEST_LOCK};
 use crate::commands::{AppState, VoiceSlot, VoiceState};
 use crate::error::AppError;
 use crate::oopz::auth::{OopzCredential, OopzSession};
@@ -14,27 +14,16 @@ use crate::platform::Platform;
 use crate::voice::MicPrefs;
 
 #[test]
-fn denoise_plan_falls_back_to_rnnoise_when_kook_not_logged_in() {
+fn denoise_plan_uses_agora_when_any_account_logged_in_and_falls_back_otherwise() {
     assert_eq!(
-        plan_denoise(false, Platform::Kook, true, Mode::Kook),
+        plan_denoise(false, true, Mode::Agora),
         DenoisePlan::FallbackRnnoise
     );
-    assert_eq!(
-        plan_denoise(true, Platform::Oopz, true, Mode::Kook),
-        DenoisePlan::FallbackRnnoise
-    );
-    assert_eq!(
-        plan_denoise(true, Platform::Kook, true, Mode::Kook),
-        DenoisePlan::EnsureKook
-    );
-    assert_eq!(
-        plan_denoise(false, Platform::Kook, true, Mode::Rnnoise),
-        DenoisePlan::None
-    );
-    assert_eq!(
-        plan_denoise(false, Platform::Kook, false, Mode::Kook),
-        DenoisePlan::None
-    );
+    assert_eq!(plan_denoise(true, true, Mode::Agora), DenoisePlan::UseAgora);
+    assert_eq!(plan_denoise(false, true, Mode::Rnnoise), DenoisePlan::None);
+    assert_eq!(plan_denoise(true, true, Mode::Rnnoise), DenoisePlan::None);
+    assert_eq!(plan_denoise(false, false, Mode::Agora), DenoisePlan::None);
+    assert_eq!(plan_denoise(true, false, Mode::Agora), DenoisePlan::None);
 }
 
 #[test]
@@ -71,6 +60,7 @@ async fn voice_set_denoise_ignores_stale_sequence_after_newer_switch() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
 
+    let _g = TEST_LOCK.lock().await;
     let state = Mutex::new(AppState {
         token: Some("k1".into()),
         ..AppState::default()
@@ -84,10 +74,10 @@ async fn voice_set_denoise_ignores_stale_sequence_after_newer_switch() {
     let r = release.clone();
     let first = set_denoise_with(
         true,
-        Some(Mode::Kook),
+        Some(Mode::Agora),
         &state,
         &voice,
-        |_| async move {
+        || async move {
             e.notify_one();
             r.notified().await;
             Ok(())
@@ -104,7 +94,7 @@ async fn voice_set_denoise_ignores_stale_sequence_after_newer_switch() {
             Some(Mode::Rnnoise),
             &state,
             &voice,
-            |_| async { Ok(()) },
+            || async { Ok(()) },
             |_| {},
             |_| {
                 persist_calls.fetch_add(1, Ordering::SeqCst);
@@ -116,13 +106,31 @@ async fn voice_set_denoise_ignores_stale_sequence_after_newer_switch() {
     };
 
     let (first_res, ()) = tokio::join!(first, second);
-    first_res.unwrap();
+    assert!(!first_res.unwrap());
 
     let slot = voice.0.lock().await;
     assert_eq!(slot.denoise.mode(), Mode::Rnnoise);
     assert!(!slot.denoise.on());
     assert_eq!(slot.denoise_seq, 2);
     assert_eq!(persist_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn still_wants_agora_checks_mode_and_active_targets() {
+    let mut slot = VoiceSlot::default();
+    slot.denoise.set_mode(Mode::Agora);
+    assert!(!still_wants_agora(&slot));
+
+    slot.denoise.set(true);
+    assert!(still_wants_agora(&slot));
+
+    slot.denoise.set_mode(Mode::Rnnoise);
+    assert!(!still_wants_agora(&slot));
+
+    slot.denoise.set(false);
+    slot.denoise.set_mode(Mode::Agora);
+    slot.denoised.insert("peer-1".into());
+    assert!(still_wants_agora(&slot));
 }
 
 fn spawn_test_voice_session(platform: Platform) -> crate::voice::VoiceSession {
@@ -191,197 +199,204 @@ async fn voice_leave_scoped_by_platform_preserves_other_session_and_leaves_targe
 }
 
 #[test]
-fn apply_denoise_prefetch_clears_license_and_emits_fallback_for_oopz() {
-    let _g = LICENSE_SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    crate::audio::denoise::set_license(Some("cert".into()));
+fn apply_denoise_auth_authorizes_logged_in_and_falls_back_when_logged_out() {
+    let _g = TEST_LOCK.blocking_lock();
+    let state = Mutex::new(AppState::default());
+    crate::audio::denoise::set_authorized(true);
+    let logged = refresh_denoise_auth(&state);
+    assert!(!logged);
+    assert!(!crate::audio::denoise::is_authorized());
     let mut fallback = None;
-    let mut prefetched = false;
-    apply_denoise_prefetch_with(
+    let mut ensured = false;
+    apply_denoise_auth_with(
+        logged,
         true,
-        Platform::Oopz,
-        true,
-        Mode::Kook,
-        |_| prefetched = true,
+        Mode::Agora,
+        || ensured = true,
         |reason| fallback = Some(reason.to_owned()),
     );
-    assert!(!prefetched);
-    assert!(!crate::audio::denoise::has_license());
-    assert_eq!(fallback.as_deref(), Some("当前平台不支持 KOOK 降噪"));
+    assert!(!ensured);
+    assert_eq!(fallback.as_deref(), Some("未登录账号"));
 
-    crate::audio::denoise::set_license(Some("cert".into()));
+    state.lock().unwrap().oopz = Some(OopzSession {
+        cred: OopzCredential {
+            uid: "o1".into(),
+            signature: "sig".into(),
+            device_id: "dev".into(),
+            ..Default::default()
+        },
+    });
+    let logged = refresh_denoise_auth(&state);
+    assert!(logged);
+    assert!(crate::audio::denoise::is_authorized());
     let mut fallback = None;
-    apply_denoise_prefetch_with(
-        false,
-        Platform::Oopz,
+    let mut ensured = false;
+    apply_denoise_auth_with(
+        logged,
         true,
-        Mode::Kook,
-        |_| prefetched = true,
+        Mode::Agora,
+        || ensured = true,
         |reason| fallback = Some(reason.to_owned()),
     );
-    assert!(!prefetched);
-    assert!(!crate::audio::denoise::has_license());
-    assert_eq!(fallback.as_deref(), Some("未登录 KOOK"));
-
-    let mut ensured = None;
-    let mut fallback = None;
-    apply_denoise_prefetch_with(
-        true,
-        Platform::Kook,
-        true,
-        Mode::Kook,
-        |mode| ensured = Some(mode),
-        |reason| fallback = Some(reason.to_owned()),
-    );
-    assert_eq!(ensured, Some(Mode::Kook));
+    assert!(ensured);
     assert!(fallback.is_none());
 }
 
-#[test]
-fn peer_denoise_during_oopz_clears_license_and_emits_fallback() {
-    let _g = LICENSE_SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            crate::audio::denoise::set_license(Some("cert".into()));
-            let state = Mutex::new(AppState {
-                token: Some("k1".into()),
-                ..AppState::default()
-            });
-            let voice = VoiceState::default();
-            {
-                let mut slot = voice.0.lock().await;
-                slot.denoise.set_mode(Mode::Kook);
-                slot.session = Some(spawn_test_voice_session(Platform::Oopz));
-            }
+#[tokio::test]
+async fn peer_denoise_allows_oopz_only_and_kook_only_and_falls_back_when_logged_out() {
+    let _g = TEST_LOCK.lock().await;
+    let state = Mutex::new(AppState {
+        oopz: Some(OopzSession {
+            cred: OopzCredential {
+                uid: "o1".into(),
+                signature: "sig".into(),
+                device_id: "dev".into(),
+                ..Default::default()
+            },
+        }),
+        ..AppState::default()
+    });
+    let voice = VoiceState::default();
+    {
+        let mut slot = voice.0.lock().await;
+        slot.denoise.set_mode(Mode::Agora);
+        slot.session = Some(spawn_test_voice_session(Platform::Oopz));
+    }
 
-            let mut ensured = None;
-            let mut fallback = None;
-            set_peer_denoise_with(
-                "peer-1".into(),
-                true,
-                &state,
-                &voice,
-                |p, m| ensured = Some((p, m)),
-                |reason| fallback = Some(reason.to_owned()),
-            )
-            .await
-            .unwrap();
-            assert!(ensured.is_none());
-            assert!(!crate::audio::denoise::has_license());
-            assert_eq!(fallback.as_deref(), Some("当前平台不支持 KOOK 降噪"));
+    let mut ensured = false;
+    let mut fallback = None;
+    set_peer_denoise_with(
+        "peer-1".into(),
+        true,
+        &state,
+        &voice,
+        || ensured = true,
+        |reason| fallback = Some(reason.to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(ensured);
+    assert!(crate::audio::denoise::is_authorized());
+    assert!(fallback.is_none());
 
-            let session = voice.0.lock().await.session.take().unwrap();
-            session.leave().await;
+    let session = voice.0.lock().await.session.take().unwrap();
+    session.leave().await;
 
-            let mut slot = voice.0.lock().await;
-            slot.session = Some(spawn_test_voice_session(Platform::Kook));
-            drop(slot);
-            let mut ensured = None;
-            let mut fallback = None;
-            set_peer_denoise_with(
-                "peer-2".into(),
-                true,
-                &state,
-                &voice,
-                |p, m| ensured = Some((p, m)),
-                |reason| fallback = Some(reason.to_owned()),
-            )
-            .await
-            .unwrap();
-            assert_eq!(ensured, Some((Platform::Kook, Mode::Kook)));
-            assert!(fallback.is_none());
+    state.lock().unwrap().oopz = None;
+    let mut ensured = false;
+    let mut fallback = None;
+    set_peer_denoise_with(
+        "peer-2".into(),
+        true,
+        &state,
+        &voice,
+        || ensured = true,
+        |reason| fallback = Some(reason.to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(!ensured);
+    assert!(!crate::audio::denoise::is_authorized());
+    assert_eq!(fallback.as_deref(), Some("未登录账号"));
 
-            let session = voice.0.lock().await.session.take().unwrap();
-            session.leave().await;
-        });
+    state.lock().unwrap().token = Some("k1".into());
+    let mut slot = voice.0.lock().await;
+    slot.session = Some(spawn_test_voice_session(Platform::Kook));
+    drop(slot);
+    let mut ensured = false;
+    let mut fallback = None;
+    set_peer_denoise_with(
+        "peer-3".into(),
+        true,
+        &state,
+        &voice,
+        || ensured = true,
+        |reason| fallback = Some(reason.to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(ensured);
+    assert!(crate::audio::denoise::is_authorized());
+    assert!(fallback.is_none());
+
+    let session = voice.0.lock().await.session.take().unwrap();
+    session.leave().await;
 }
 
-#[test]
-fn switching_denoise_mode_with_active_peer_denoise_respects_platform_plan() {
-    let _g = LICENSE_SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            crate::audio::denoise::set_license(Some("cert".into()));
-            let state = Mutex::new(AppState {
-                token: Some("k1".into()),
-                ..AppState::default()
-            });
-            let voice = VoiceState::default();
-            {
-                let mut slot = voice.0.lock().await;
-                slot.denoise.set(false);
-                slot.denoise.set_mode(Mode::Rnnoise);
-                slot.denoised.insert("peer-1".into());
-                slot.session = Some(spawn_test_voice_session(Platform::Oopz));
+#[tokio::test]
+async fn switching_denoise_mode_with_active_peer_denoise_authorizes_oopz_and_kook() {
+    let _g = TEST_LOCK.lock().await;
+    let state = Mutex::new(AppState {
+        oopz: Some(OopzSession {
+            cred: OopzCredential {
+                uid: "o1".into(),
+                signature: "sig".into(),
+                device_id: "dev".into(),
+                ..Default::default()
+            },
+        }),
+        ..AppState::default()
+    });
+    let voice = VoiceState::default();
+    {
+        let mut slot = voice.0.lock().await;
+        slot.denoise.set(false);
+        slot.denoise.set_mode(Mode::Rnnoise);
+        slot.denoised.insert("peer-1".into());
+        slot.session = Some(spawn_test_voice_session(Platform::Oopz));
+    }
+
+    let ensured = Arc::new(Mutex::new(false));
+    let ensured_cb = ensured.clone();
+    let mut fallback = None;
+    let committed_agora = set_denoise_with(
+        false,
+        Some(Mode::Agora),
+        &state,
+        &voice,
+        move || {
+            let e = ensured_cb.clone();
+            async move {
+                *e.lock().unwrap() = true;
+                Ok(())
             }
+        },
+        |reason| fallback = Some(reason.to_owned()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(committed_agora);
+    assert!(*ensured.lock().unwrap());
+    assert!(crate::audio::denoise::is_authorized());
+    assert!(fallback.is_none());
 
-            let ensured = Arc::new(Mutex::new(None));
-            let ensured_cb = ensured.clone();
-            let mut fallback = None;
-            set_denoise_with(
-                false,
-                Some(Mode::Kook),
-                &state,
-                &voice,
-                move |m| {
-                    let e = ensured_cb.clone();
-                    async move {
-                        *e.lock().unwrap() = Some(m);
-                        Ok(())
-                    }
-                },
-                |reason| fallback = Some(reason.to_owned()),
-                |_| {},
-            )
-            .await
-            .unwrap();
-            assert!(ensured.lock().unwrap().is_none());
-            assert!(!crate::audio::denoise::has_license());
-            assert_eq!(fallback.as_deref(), Some("当前平台不支持 KOOK 降噪"));
+    let session = voice.0.lock().await.session.take().unwrap();
+    session.leave().await;
 
-            let session = voice.0.lock().await.session.take().unwrap();
-            session.leave().await;
-
-            {
-                let mut slot = voice.0.lock().await;
-                slot.denoise.set_mode(Mode::Rnnoise);
-                slot.session = Some(spawn_test_voice_session(Platform::Kook));
+    state.lock().unwrap().oopz = None;
+    let ensured = Arc::new(Mutex::new(false));
+    let ensured_cb = ensured.clone();
+    let mut fallback = None;
+    let committed_agora = set_denoise_with(
+        false,
+        Some(Mode::Agora),
+        &state,
+        &voice,
+        move || {
+            let e = ensured_cb.clone();
+            async move {
+                *e.lock().unwrap() = true;
+                Ok(())
             }
-            let ensured = Arc::new(Mutex::new(None));
-            let ensured_cb = ensured.clone();
-            let mut fallback = None;
-            set_denoise_with(
-                false,
-                Some(Mode::Kook),
-                &state,
-                &voice,
-                move |m| {
-                    let e = ensured_cb.clone();
-                    async move {
-                        *e.lock().unwrap() = Some(m);
-                        Ok(())
-                    }
-                },
-                |reason| fallback = Some(reason.to_owned()),
-                |_| {},
-            )
-            .await
-            .unwrap();
-            assert_eq!(*ensured.lock().unwrap(), Some(Mode::Kook));
-            assert!(fallback.is_none());
-
-            let session = voice.0.lock().await.session.take().unwrap();
-            session.leave().await;
-        });
+        },
+        |reason| fallback = Some(reason.to_owned()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(!committed_agora);
+    assert!(!*ensured.lock().unwrap());
+    assert!(!crate::audio::denoise::is_authorized());
+    assert_eq!(fallback.as_deref(), Some("未登录账号"));
 }

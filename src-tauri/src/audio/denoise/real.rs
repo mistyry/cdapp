@@ -1,18 +1,19 @@
 use super::*;
 
 #[test]
-#[ignore = "需要本地降噪模块与证书"]
+#[ignore = "需要本地降噪模块"]
 fn real_module_reduces_noise() {
     let wasm = std::fs::read(std::env::var("DENOISE_WASM").unwrap()).unwrap();
-    let cert = std::fs::read_to_string(std::env::var("DENOISE_CERT").unwrap()).unwrap();
     prepare(&wasm).unwrap();
-    set_license(Some(cert));
+    set_authorized(true);
+    retry_agora();
     let d = Denoise::default();
     d.set(true);
     d.maintain();
     let mut stage = d.stage();
     let mut seed = 1u32;
     let (mut rms_in, mut rms_out) = (0.0f64, 0.0f64);
+    let started = std::time::Instant::now();
     for k in 0..300 {
         let mut x: Vec<f32> = (0..480)
             .map(|_| {
@@ -28,7 +29,11 @@ fn real_module_reduces_noise() {
             rms_out += x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
         }
     }
-    assert!(stage.inst.is_some(), "实例未启用");
-    eprintln!("输入能量 {rms_in:.3}，输出能量 {rms_out:.3}");
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let inst = stage.inst.as_mut().expect("实例未启用");
+    let info = inst.debug_state().unwrap();
+    eprintln!(
+        "输入能量 {rms_in:.3}，输出能量 {rms_out:.3}，3s 音频处理耗时 {elapsed_ms:.1}ms，info={info:?}"
+    );
     assert!(rms_out < rms_in / 4.0);
 }

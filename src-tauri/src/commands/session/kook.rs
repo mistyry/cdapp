@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::super::{AppState, VoiceSlot, VoiceState, lock, reset, stop_share};
+use super::super::{AppState, VoiceSlot, VoiceState, lock, reset, stop_share, sync_denoise_auth};
 use crate::error::{AppError, AppResult};
 use crate::kook::api::Api;
 use crate::kook::auth::{self, QrStatus};
@@ -34,11 +34,12 @@ pub(super) async fn restore_session(state: &Mutex<AppState>) -> AppResult<Restor
             if s.active_platform.is_none() {
                 s.active_platform = Some(Platform::Kook);
             }
+            sync_denoise_auth(&s);
             Ok(Restore::Ready { me })
         }
         Err(AppError::Unauthorized(message)) => {
             if s.token.is_none() {
-                crate::audio::denoise::set_license(None);
+                sync_denoise_auth(&s);
                 auth::clear_token()?;
             }
             Ok(Restore::Expired { message })
@@ -71,6 +72,7 @@ where
             s.token = Some(token);
             s.gate.me = crate::kook::model::id_str(me.get("id"));
             s.active_platform = Some(Platform::Kook);
+            sync_denoise_auth(&s);
             Ok(QrStatus::Confirmed { me: Some(me) })
         }
         (QrStatus::Confirmed { .. }, None) => Err(AppError::Format("登录响应缺少凭据".into())),

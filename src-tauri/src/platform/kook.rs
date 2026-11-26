@@ -16,7 +16,6 @@ use super::{
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
-use crate::audio::denoise::Mode;
 use crate::commands::{
     AppState, GatewayStatus, api_from, check, check_loaded, emit_session_expired, expire, lock,
     note, stop_voice_for, token_of, wake_voice, with_api_mutex,
@@ -42,12 +41,6 @@ impl VoiceStarter for KookVoiceStarter {
             return Err(AppError::NotLoggedIn);
         }
         Ok(())
-    }
-
-    fn prefetch_denoise_license(&self, mode: Mode) {
-        if mode == Mode::Kook {
-            spawn_license(self.api.clone());
-        }
     }
 
     fn unauthorized_handler(&self, app: AppHandle) -> Box<dyn Fn(String) + Send + Sync> {
@@ -80,17 +73,6 @@ impl AccountGuardCheck for KookAccountGuard {
     fn matches(&self, state: &Mutex<AppState>) -> AppResult<bool> {
         Ok(lock(state)?.token.as_deref() == Some(self.token.as_str()))
     }
-}
-
-fn spawn_license(api: Api) {
-    if crate::audio::denoise::has_license() {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::kook::denoise_asset::ensure_license(&api).await {
-            log::warn!("降噪许可获取失败：{e}");
-        }
-    });
 }
 
 #[async_trait::async_trait]
@@ -576,22 +558,6 @@ impl PlatformBackend for KookBackend {
     fn capture_account_guard(&self, state: &Mutex<AppState>) -> AppResult<AccountGuard> {
         let token = token_of(state)?;
         Ok(Box::new(KookAccountGuard { token }))
-    }
-
-    fn prefetch_denoise_license(&self, state: &Mutex<AppState>, mode: Mode) {
-        if mode == Mode::Kook
-            && let Ok(api) = api_from(state)
-        {
-            spawn_license(api);
-        }
-    }
-
-    async fn ensure_denoise_license(&self, state: &Mutex<AppState>, mode: Mode) -> AppResult<()> {
-        if mode == Mode::Kook {
-            let api = api_from(state)?;
-            crate::kook::denoise_asset::ensure_license(&api).await?;
-        }
-        Ok(())
     }
 
     #[cfg(windows)]

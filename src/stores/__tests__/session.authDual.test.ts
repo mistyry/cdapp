@@ -408,3 +408,17 @@ test("双登打开 login 弹窗时保留 OOPZ 工作区与语音，单端 OOPZ �
   expect(vs.micTest.on).toBe(false);
   expect(calls.some((c) => c.cmd === "mic_test" && c.args.on === false)).toBe(true);
 });
+
+test("OOPZ 登录清除 agoraFallback 且旧 kook 降噪偏好自动映射为 agora", async () => {
+  vs.setAgoraFallback(true);
+  setOopzSession({ uid: "o9", pid: "1009", name: "oopzer9", avatar: "" });
+  expect(vs.agoraFallback()).toBe(false);
+
+  auto.audio_prefs = () => ({ input: null, output: null, gain: 100, master: 100, effectVolume: 100, effectsOff: [], muted: false, deafened: false, denoise: true, denoiseMode: "kook" });
+  await vs.loadAudioPrefs();
+  expect(vs.denoiseMode()).toBe("agora");
+
+  auto.audio_prefs = () => ({ input: null, output: null, gain: 100, master: 100, effectVolume: 100, effectsOff: [], muted: false, deafened: false, denoise: true, denoiseMode: "rnnoise" });
+  await vs.loadAudioPrefs();
+  expect(vs.denoiseMode()).toBe("rnnoise");
+});

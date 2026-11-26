@@ -2,7 +2,7 @@ export {
   type VoicePeer, type VoicePatch, type VoicePhase, type EndReason, type LinkQuality, type UpStats, type DownStats,
   type VoiceEvent, type MicStatus, type VoicePayload, type InputMode, type DeviceOption,
   voice, setVoice, voicePlatform, latencyLevel, voiceActive, mic, setMic,
-  DENOISE_MODES, denoise, setDenoiseState, denoiseMode, setDenoiseModeState, kookFallback, setKookFallback, clearKookFallback,
+  DENOISE_MODES, denoise, setDenoiseState, denoiseMode, setDenoiseModeState, agoraFallback, setAgoraFallback, clearAgoraFallback,
   output, setOutput, PTT_ACTION, inputMode, setInputModeState, pttHeld, setPttHeld,
   canGoLive, setCanGoLive, SHARE_VOLUME_MAX, inputs, setInputs, outputs, setOutputs, micTest, setMicTest,
   isSpeaking, volumeOf, voiceStatusText, canRejoin, qualityText, micFailed, micText, micHint, deviceSummary,
