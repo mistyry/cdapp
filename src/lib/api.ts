@@ -160,6 +160,8 @@ export type HotkeyEntry = { action: string; keys: string } & (
   | { status: "failed"; message: string }
 );
 
+export type GuildFolderInput = { id: string; name: string; color: number | null; guildIds: string[] };
+
 export const api = {
   themePreferences: () => invoke<ThemeSnapshot>("theme_preferences"),
   setThemeMode: (mode: ThemeMode) => invoke<ThemeSnapshot>("set_theme_mode", { mode }),
@@ -168,6 +170,8 @@ export const api = {
   storageSwitch: (path: string | null) => invoke<void>("storage_switch", { path }),
   accountState: (user: string) => invoke<Record<string, unknown>>("account_state", { user }),
   setAccountState: (user: string, key: string, value: unknown) => invoke<void>("set_account_state", { user, key, value }),
+  railOrder: (scope: string) => rawInvoke<string[]>("rail_order", { scope }),
+  setRailOrder: (scope: string, order: string[]) => rawInvoke<void>("set_rail_order", { scope, order }),
   restart: () => invoke<void>("restart"),
   restoreSession: () => invoke<Restore>("restore_session"),
   oopzRestoreSession: () => rawInvoke<OopzRestore>("oopz_restore_session"),
@@ -208,6 +212,10 @@ export const api = {
   me: (platform?: Platform) => invokePlatform<Raw>(platform, "me"),
   guilds: (platform?: Platform) => invokePlatform<Raw[]>(platform, "guilds"),
   guildFolders: (platform?: Platform) => invokePlatform<unknown>(platform, "guild_folders"),
+  sortGuilds: (folders: GuildFolderInput[], platform?: Platform) =>
+    invokePlatform<GuildFolderInput[]>(platform, "sort_guilds", { folders }),
+  updateGuildFolder: (folderId: string, name: string, color: number | null, folders: GuildFolderInput[], platform?: Platform) =>
+    invokePlatform<GuildFolderInput[]>(platform, "update_guild_folder", { folderId, name, color, folders }),
   channels: (guildId: string, platform?: Platform) => invokePlatform<ChannelDto[]>(platform, "channels", { guildId }),
   activateGuild: (guildId: string, platform?: Platform) => invokePlatform<Raw>(platform, "activate_guild", { guildId }),
   guildAccess: (guildId: string, platform?: Platform) => invokePlatform<GuildAccess>(platform, "guild_access", { guildId }),

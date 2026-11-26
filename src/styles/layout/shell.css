@@ -43,6 +43,7 @@
 }
 .guild-mark.screen { background: #323438; }
 .guild-mark ~ .badge { bottom: auto; top: 6px; }
+.folder { position: relative; }
 .folder.open { margin: 0 12px 4px; border-radius: 16px; background: var(--folder-bg); }
 .folder.open .guild-item::before { left: -12px; }
 .folder-btn {
@@ -51,6 +52,52 @@
 }
 .folder-glyph { display: flex; align-items: center; justify-content: center; background: none; }
 .folder-retry { color: var(--c-text-2); }
+.guild-item.dragging, .folder.dragging { opacity: .35; }
+.guild-item.drop-before::after, .guild-item.drop-after::after,
+.folder.drop-before::after, .folder.drop-after::after {
+  content: ""; position: absolute; left: 50%; width: 48px; height: 3px; border-radius: 2px;
+  background: var(--c-brand); transform: translateX(-50%); pointer-events: none; z-index: 4;
+}
+.guild-item.drop-before::after, .folder.drop-before::after { top: -1px; }
+.guild-item.drop-after::after, .folder.drop-after::after { bottom: -1px; }
+.guild-item.drop-into::after {
+  content: ""; position: absolute; width: 54px; height: 54px; border-radius: 16px;
+  border: 2px solid var(--c-brand); background: color-mix(in srgb, var(--c-brand) 16%, transparent);
+  pointer-events: none; z-index: 3;
+}
+.guild-item.drop-into .guild-btn, .guild-item.drop-into .folder-btn { transform: scale(.9); transition: transform .12s; }
+.guild-drag-ghost {
+  position: fixed; z-index: 60; transform: translate(-50%, -50%) scale(1.04);
+  pointer-events: none; opacity: .92; filter: drop-shadow(0 8px 16px rgba(0, 0, 0, .28));
+}
+body.guild-dragging { cursor: grabbing; user-select: none; }
+body.guild-dragging .guild-btn, body.guild-dragging .folder-btn { cursor: grabbing; }
+body.guild-dragging .tip { display: none; }
+.guild-folder-menu { width: 176px; }
+.folder-dialog { width: 420px; }
+.folder-field { margin-bottom: 16px; }
+.folder-field:last-of-type { margin-bottom: 0; }
+.folder-field-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.folder-field-head .field-label { margin-bottom: 0; }
+.folder-count { font-size: 12px; color: var(--c-text-3); font-variant-numeric: tabular-nums; }
+.folder-colors { display: flex; align-items: center; gap: 10px; }
+.folder-swatch {
+  position: relative; width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent;
+  display: inline-flex; align-items: center; justify-content: center; color: #fff; cursor: pointer;
+  transition: transform .12s, border-color .12s;
+}
+.folder-swatch:hover:not(:disabled) { transform: scale(1.06); }
+.folder-swatch.active { border-color: var(--c-text); }
+.folder-swatch:focus-visible, .folder-color-custom:has(:focus-visible) { outline: 2px solid var(--c-brand); outline-offset: 2px; }
+.folder-color-custom {
+  background: conic-gradient(from 0deg, #ff6b6b, #ffd93d, #6bcb77, #4d96ff, #c77dff, #ff6b6b);
+  overflow: hidden;
+}
+.folder-color-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+.folder-color-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--c-surface); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .guild-item.drop-into .guild-btn, .guild-item.drop-into .folder-btn, .folder-swatch { transition: none; }
+}
 .guild-line { width: 40px; height: 1px; margin: 8px 20px; background: var(--c-line); flex: none; }
 .guildbar-bottom { flex: none; display: flex; flex-direction: column; align-items: center; padding-bottom: 19px; }
 .guildbar-bottom .guild-line { margin: 0 0 19px; }

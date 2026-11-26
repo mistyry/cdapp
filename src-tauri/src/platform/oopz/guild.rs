@@ -70,6 +70,7 @@ pub(super) async fn guilds(state: &Mutex<AppState>) -> AppResult<Value> {
     })
     .await?;
     let parsed = parse_subscribed_areas(&data)?;
+    cache.set_subscriptions(super::folders::parse_raw_subscriptions(&data));
     if let Some(arr) = parsed.as_array() {
         let ids: Vec<String> = arr
             .iter()

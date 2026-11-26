@@ -27,9 +27,12 @@ void initTheme().then(async () => {
     const { default: PipView } = await import("./components/layout/PipView");
     render(() => <PipView />, root);
   } else {
-    const { default: App } = await import("./App");
-    render(() => <App />, root);
-    requestAnimationFrame(() => { void getCurrentWindow().show(); });
+    try {
+      const { default: App } = await import("./App");
+      render(() => <App />, root);
+    } finally {
+      requestAnimationFrame(() => { void getCurrentWindow().show(); });
+    }
   }
 });
 

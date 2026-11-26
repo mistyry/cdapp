@@ -1,4 +1,5 @@
 mod dm;
+mod folders;
 mod gateway;
 mod guild;
 mod hydrate;
@@ -16,8 +17,9 @@ use tauri::{AppHandle, Manager};
 
 use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
-    EmojiSet, GuildAccess, GuildMutes, History, MemberPage, MessageContext, MessageLocation,
-    MuteKind, Platform, PlatformBackend, PreparedVoice, UploadProgress, VoiceStarter,
+    EmojiSet, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage, MessageContext,
+    MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, UploadProgress,
+    VoiceStarter,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
@@ -95,6 +97,25 @@ impl PlatformBackend for OopzBackend {
 
     async fn guild_folders(&self, state: &Mutex<AppState>) -> AppResult<Value> {
         guild::guild_folders(state)
+    }
+
+    async fn sort_guilds(
+        &self,
+        state: &Mutex<AppState>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>> {
+        folders::sort_guilds(state, folders).await
+    }
+
+    async fn update_guild_folder(
+        &self,
+        state: &Mutex<AppState>,
+        folder_id: &str,
+        name: &str,
+        _color: Option<u32>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>> {
+        folders::update_guild_folder(state, folder_id, name, folders).await
     }
 
     async fn channels(&self, state: &Mutex<AppState>, guild_id: &str) -> AppResult<Vec<Channel>> {

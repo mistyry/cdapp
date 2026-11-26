@@ -139,6 +139,24 @@ fn parses_scc_and_oopz_business_codes() {
     .unwrap();
     assert_eq!(scc["ok"], true);
 
+    let saved = unwrap_response(&serde_json::json!({
+        "status": true,
+        "code": "ERR.000.00018",
+        "message": "保存成功",
+        "data": null
+    }))
+    .unwrap();
+    assert!(saved.is_null());
+
+    assert!(
+        unwrap_response(&serde_json::json!({
+            "status": false,
+            "code": "ERR.000.00018",
+            "message": "失败"
+        }))
+        .is_err()
+    );
+
     let pw = unwrap_response(&serde_json::json!({
         "status": false,
         "code": "ERR.003.00011",

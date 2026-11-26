@@ -1,3 +1,5 @@
+mod folders;
+
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::Arc;
@@ -8,9 +10,9 @@ use tauri::AppHandle;
 
 use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
-    EmojiSet, GatewayEvent, GuildAccess, GuildMutes, History, MemberPage, MessageContext,
-    MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, ReadyKind, UploadProgress,
-    VoiceStarter,
+    EmojiSet, GatewayEvent, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage,
+    MessageContext, MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, ReadyKind,
+    UploadProgress, VoiceStarter,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
@@ -113,6 +115,25 @@ impl PlatformBackend for KookBackend {
 
     async fn guild_folders(&self, state: &Mutex<AppState>) -> AppResult<Value> {
         with_api_mutex(state, move |a| async move { a.guild_folders().await }).await
+    }
+
+    async fn sort_guilds(
+        &self,
+        state: &Mutex<AppState>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>> {
+        folders::sort_guilds(state, folders).await
+    }
+
+    async fn update_guild_folder(
+        &self,
+        state: &Mutex<AppState>,
+        folder_id: &str,
+        name: &str,
+        color: Option<u32>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>> {
+        folders::update_guild_folder(state, folder_id, name, color, folders).await
     }
 
     async fn channels(&self, state: &Mutex<AppState>, guild_id: &str) -> AppResult<Vec<Channel>> {

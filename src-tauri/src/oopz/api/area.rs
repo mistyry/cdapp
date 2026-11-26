@@ -10,6 +10,34 @@ impl OopzApi {
             .await
     }
 
+    pub(crate) async fn change_subscribed_areas(
+        &self,
+        sub_list: &[Value],
+        create_group: &[String],
+        delete_group: &[String],
+    ) -> AppResult<Value> {
+        let body = serde_json::to_string(&json!({
+            "subList": sub_list,
+            "createGroup": create_group,
+            "deleteGroup": delete_group,
+        }))?;
+        self.send_json(Method::POST, "/trs/subscribe/v1/change", Some(&body))
+            .await
+    }
+
+    pub(crate) async fn edit_group_name(&self, group_id: &str, name: &str) -> AppResult<Value> {
+        let body = serde_json::to_string(&json!({
+            "name": name,
+            "groupID": group_id,
+        }))?;
+        self.send_json(
+            Method::POST,
+            "/userSubscribeArea/v1/editGroupName",
+            Some(&body),
+        )
+        .await
+    }
+
     pub(crate) async fn area_info(&self, area_id: &str) -> AppResult<Value> {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("area", area_id)

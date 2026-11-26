@@ -13,8 +13,9 @@ use tauri::AppHandle;
 
 pub use types::{
     Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser, EmojiItem,
-    EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, History, LiveInfo, Member, MemberPage,
-    MessageContext, MessageLocation, Overwrite, Page, ReadyKind, Role, UserOverwrite, VoiceUser,
+    EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, GuildFolderEntry, History, LiveInfo, Member,
+    MemberPage, MessageContext, MessageLocation, Overwrite, Page, ReadyKind, Role, UserOverwrite,
+    VoiceUser,
 };
 
 use crate::audio::denoise::Mode;
@@ -100,6 +101,21 @@ pub(crate) trait PlatformBackend: Send + Sync {
     async fn guilds(&self, state: &Mutex<AppState>) -> AppResult<Value>;
 
     async fn guild_folders(&self, state: &Mutex<AppState>) -> AppResult<Value>;
+
+    async fn sort_guilds(
+        &self,
+        state: &Mutex<AppState>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>>;
+
+    async fn update_guild_folder(
+        &self,
+        state: &Mutex<AppState>,
+        folder_id: &str,
+        name: &str,
+        color: Option<u32>,
+        folders: Vec<GuildFolderEntry>,
+    ) -> AppResult<Vec<GuildFolderEntry>>;
 
     async fn channels(&self, state: &Mutex<AppState>, guild_id: &str) -> AppResult<Vec<Channel>>;
 
@@ -464,6 +480,15 @@ mod tests {
             b.guild_ban(&state, "g", "u").await.unwrap_err().to_string(),
             "OOPZ 暂不支持封禁成员"
         );
+        assert!(matches!(
+            b.sort_guilds(&state, Vec::new()).await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.update_guild_folder(&state, "f1", "组", None, Vec::new())
+                .await,
+            Err(AppError::NotLoggedIn)
+        ));
         assert_eq!(b.item_sound_file(10148).await.unwrap(), None);
         assert_eq!(
             b.system_sound_file("user-join.mp3"),
@@ -528,6 +553,26 @@ mod tests {
         ));
         assert!(matches!(
             b.guild_ban(&state, "g", "u").await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.sort_guilds(&state, Vec::new()).await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.update_guild_folder(
+                &state,
+                "f1",
+                "组",
+                None,
+                vec![GuildFolderEntry {
+                    id: "f1".into(),
+                    name: String::new(),
+                    color: None,
+                    guild_ids: vec!["g1".into()],
+                }]
+            )
+            .await,
             Err(AppError::NotLoggedIn)
         ));
         assert_eq!(

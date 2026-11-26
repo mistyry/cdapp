@@ -1,6 +1,15 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
-import { ChevronDown, ChevronUp, Headphones, LogOut, MessageSquare, Mic, MonitorPlay, ScreenShare, Undo2, Volume2 } from "lucide-solid";
+import ChevronDown from "lucide-solid/icons/chevron-down";
+import ChevronUp from "lucide-solid/icons/chevron-up";
+import Headphones from "lucide-solid/icons/headphones";
+import LogOut from "lucide-solid/icons/log-out";
+import MessageSquare from "lucide-solid/icons/message-square";
+import Mic from "lucide-solid/icons/mic";
+import MonitorPlay from "lucide-solid/icons/monitor-play";
+import ScreenShare from "lucide-solid/icons/screen-share";
+import Undo2 from "lucide-solid/icons/undo-2";
+import Volume2 from "lucide-solid/icons/volume-2";
 import { dropSelfFromVoice, liveOf, readable, report, selectChannel, session } from "../../stores/session";
 import { share } from "../../stores/share";
 import { setStageCollapsed, ui } from "../../stores/ui";

@@ -1,5 +1,8 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { Clock, Lock, Search, User } from "lucide-solid";
+import Clock from "lucide-solid/icons/clock";
+import Lock from "lucide-solid/icons/lock";
+import Search from "lucide-solid/icons/search";
+import User from "lucide-solid/icons/user";
 import { UNICODE_GROUPS, gridMove, search, unavailable, type Pick, type Purpose } from "../../lib/emoji";
 import { emojiUrl } from "../../lib/kmarkdown";
 import { allCustom, emoji, ensureEmojis, noteRecent, shownGuilds } from "../../stores/emoji";

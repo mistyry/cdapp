@@ -58,6 +58,18 @@ pub async fn set_account_state(user: String, key: String, value: Value) -> AppRe
 }
 
 #[tauri::command]
+pub async fn rail_order(scope: String) -> AppResult<Vec<String>> {
+    storage::rail_order_get(&scope)
+}
+
+#[tauri::command]
+pub async fn set_rail_order(scope: String, order: Vec<String>) -> AppResult<()> {
+    tauri::async_runtime::spawn_blocking(move || storage::rail_order_set(&scope, order))
+        .await
+        .map_err(|e| crate::error::AppError::Other(e.to_string()))?
+}
+
+#[tauri::command]
 pub async fn restart(app: AppHandle) -> AppResult<()> {
     app.restart();
 }

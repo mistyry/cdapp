@@ -1,5 +1,6 @@
 import { For, Show, onCleanup, onMount } from "solid-js";
-import { Keyboard, X } from "lucide-solid";
+import Keyboard from "lucide-solid/icons/keyboard";
+import X from "lucide-solid/icons/x";
 import { bindHotkey, capture, hotkeys, keysLabel, refreshHotkeys, rejectKey, startRecording, statusText, stopRecording, targetGroups } from "../../stores/hotkey";
 import { Note, Row, Section } from "./parts";
 

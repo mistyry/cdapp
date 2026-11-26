@@ -342,3 +342,65 @@ async fn oopz_self_detail_expires_session_on_unauthorized() {
     assert!(state.lock().unwrap().oopz.is_none());
     server.await.unwrap();
 }
+
+#[test]
+fn oopz_folder_change_payload_preserves_talkroom_and_computes_group_diffs() {
+    use super::super::GuildFolderEntry;
+    use super::folders::{build_change_payload, parse_change_response};
+    use crate::oopz::cache::OopzSubscriptionItem;
+
+    let prev = vec![
+        OopzSubscriptionItem {
+            id: "a1".into(),
+            group_id: "g-old".into(),
+            group_name: "旧组".into(),
+            item_type: "AREA".into(),
+        },
+        OopzSubscriptionItem {
+            id: "a2".into(),
+            group_id: String::new(),
+            group_name: String::new(),
+            item_type: "AREA".into(),
+        },
+        OopzSubscriptionItem {
+            id: "room-1".into(),
+            group_id: "g-room".into(),
+            group_name: "语音房".into(),
+            item_type: "TALKROOM".into(),
+        },
+    ];
+    let folders = vec![GuildFolderEntry {
+        id: "new-123".into(),
+        name: String::new(),
+        color: None,
+        guild_ids: vec!["a2".into(), "a1".into()],
+    }];
+
+    let (sub_list, create_group, delete_group, names) = build_change_payload(&prev, &folders);
+    assert_eq!(create_group, vec!["new-123"]);
+    assert_eq!(delete_group, vec!["g-old"]);
+    assert_eq!(sub_list.len(), 3);
+    assert_eq!(sub_list[0]["id"], "a2");
+    assert_eq!(sub_list[0]["groupID"], "new-123");
+    assert_eq!(sub_list[2]["id"], "room-1");
+    assert_eq!(sub_list[2]["groupID"], "g-room");
+    assert_eq!(sub_list[2]["itemType"], "TALKROOM");
+
+    let resp = json!([
+        { "id": "a2", "groupID": "srv-hex-1", "itemType": "AREA" },
+        { "id": "a1", "groupID": "srv-hex-1", "itemType": "AREA" },
+        { "id": "room-1", "groupID": "g-room", "itemType": "TALKROOM" }
+    ]);
+    let (subs, entries) = parse_change_response(&resp, &names).unwrap();
+    assert_eq!(subs.len(), 3);
+    assert_eq!(subs[2].group_name, "语音房");
+    assert_eq!(
+        entries,
+        vec![GuildFolderEntry {
+            id: "srv-hex-1".into(),
+            name: String::new(),
+            color: None,
+            guild_ids: vec!["a2".into(), "a1".into()],
+        }]
+    );
+}

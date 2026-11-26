@@ -1,6 +1,8 @@
 import { For, type JSX, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
-import { Check, ChevronRight, Volume2 } from "lucide-solid";
+import Check from "lucide-solid/icons/check";
+import ChevronRight from "lucide-solid/icons/chevron-right";
+import Volume2 from "lucide-solid/icons/volume-2";
 import { anyMod, banFromGuild, kickFromGuild, kickFromVoice, modPerms, moveTargets, moveToVoice, setServerMute } from "../../../stores/moderation";
 import { liveOf } from "../../../stores/session";
 import { SHARE_VOLUME_MAX, mic, output, peerDenoised, setPeerDenoise, setPeerVolume, shareVolumeOf, toggleDeafen, toggleMic, togglePeerMute, voice, volumeOf, type VoicePeer } from "../../../stores/voice";

@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
-import { ArrowDown } from "lucide-solid";
+import ArrowDown from "lucide-solid/icons/arrow-down";
 import type { Focus, History, Message } from "../../stores/types";
 import { indexAt, prefix, visibleRange } from "../../lib/virtual";
 import MessageItem from "./MessageItem";

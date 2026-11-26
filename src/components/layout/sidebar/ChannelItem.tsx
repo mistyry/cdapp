@@ -1,5 +1,8 @@
 import { For, Show } from "solid-js";
-import { CircleHelp, MessageSquare, Settings, UserPlus } from "lucide-solid";
+import CircleHelp from "lucide-solid/icons/circle-question-mark";
+import MessageSquare from "lucide-solid/icons/message-square";
+import Settings from "lucide-solid/icons/settings";
+import UserPlus from "lucide-solid/icons/user-plus";
 import type { Channel, Platform } from "../../../stores/types";
 import { enterVoice, permsOf, readable, selectChannel, session, voiceBlock } from "../../../stores/session";
 import { voice, voiceActive } from "../../../stores/voice";

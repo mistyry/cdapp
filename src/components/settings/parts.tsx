@@ -1,5 +1,5 @@
 import { type JSX, Show, children, createEffect } from "solid-js";
-import { ChevronDown } from "lucide-solid";
+import ChevronDown from "lucide-solid/icons/chevron-down";
 import RangeSlider from "../common/RangeSlider";
 
 export function Section(p: { title: string; children: JSX.Element; notes?: JSX.Element }) {

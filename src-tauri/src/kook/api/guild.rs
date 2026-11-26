@@ -44,6 +44,14 @@ impl Api {
         Ok(v.get("items").cloned().unwrap_or(Value::Array(Vec::new())))
     }
 
+    pub async fn sort_guilds(&self, folders: &[Value], guild_type: Option<u8>) -> AppResult<()> {
+        let body = match guild_type {
+            Some(kind) => json!({ "folders": folders, "type": kind }),
+            None => json!({ "folders": folders }),
+        };
+        self.post("/api/v3/guild/sort", &body).await.map(drop)
+    }
+
     pub async fn channels(&self, guild_id: &str) -> AppResult<Vec<Channel>> {
         let view = self.get("/api/v2/guild/view", &[("id", guild_id)]).await?;
         if let Some(list) = channels_of_view(&view) {

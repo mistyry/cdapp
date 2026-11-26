@@ -2,6 +2,18 @@ export { guildPlatform, channelPlatform, platformMeId, platformMeUser, dualLogge
 export { names, plainContent, toGroups } from "./session/convert";
 export { boot, enter, enterWorkspace, expire, expireOopz, loginKookComplete, logout, logoutAll, logoutKook, logoutOopz, openPlatformLogin, setOopzSession, skipRestore } from "./session/auth";
 export { loadFolders, loadGuilds, loadOopzGuilds, openDm, selectGuild, selectChannel, retryAccess, syncActivePlatform } from "./session/nav";
+export {
+  collapseAllFolders,
+  commitRailDrop,
+  currentUnifiedRail,
+  dissolveFolder,
+  expandAllFolders,
+  loadOpenFolders,
+  loadRailOrder,
+  platformRail,
+  toggleFolderOpen,
+  updateFolderSettings,
+} from "./session/folders";
 export { loadHistory, loadOlder, loadNewer, jumpLatest, type JumpResult, jumpTo } from "./session/history";
 export { canSend, msgKey, loadAccess, refreshAccess, permsOf, checkChannelPerms, readable, visible, sendBlock, SEND_BLOCK_TEXT, type SendBlockReason, isUnjoinedKookVoice, canOpenChat, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";
 export { closeMembers, ensureMembers, refreshMembers, loadMoreMembers } from "./session/members";

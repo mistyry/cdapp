@@ -1,5 +1,10 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
-import { CirclePlus, FileText, Image, Smile, Users, X } from "lucide-solid";
+import CirclePlus from "lucide-solid/icons/circle-plus";
+import FileText from "lucide-solid/icons/file-text";
+import Image from "lucide-solid/icons/image";
+import Smile from "lucide-solid/icons/face-slightly-smiling";
+import Users from "lucide-solid/icons/users";
+import X from "lucide-solid/icons/x";
 import { canSend, cancelUpload, dmKey, dmOf, dmPlatform, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
 import MessageList from "../message/MessageList";

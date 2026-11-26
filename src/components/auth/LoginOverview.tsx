@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
-import { CircleDot, Headphones } from "lucide-solid";
+import CircleDot from "lucide-solid/icons/circle-dot";
+import Headphones from "lucide-solid/icons/headphones";
 import { logoutKook, logoutOopz, session } from "../../stores/session";
 
 export type OverviewRefs = {

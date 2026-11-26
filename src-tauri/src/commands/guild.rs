@@ -5,7 +5,7 @@ use tauri::State;
 
 use super::{AppState, resolve_platform, resolve_platform_for_channel, resolve_platform_for_guild};
 use crate::error::AppResult;
-use crate::platform::{Channel, EmojiSet, GuildAccess, MemberPage, Platform};
+use crate::platform::{Channel, EmojiSet, GuildAccess, GuildFolderEntry, MemberPage, Platform};
 
 #[tauri::command]
 pub async fn me(platform: Option<Platform>, state: State<'_, Mutex<AppState>>) -> AppResult<Value> {
@@ -34,6 +34,33 @@ pub async fn guild_folders(
     resolve_platform(&state, platform)?
         .backend()
         .guild_folders(&state)
+        .await
+}
+
+#[tauri::command]
+pub async fn sort_guilds(
+    folders: Vec<GuildFolderEntry>,
+    platform: Option<Platform>,
+    state: State<'_, Mutex<AppState>>,
+) -> AppResult<Vec<GuildFolderEntry>> {
+    resolve_platform(&state, platform)?
+        .backend()
+        .sort_guilds(&state, folders)
+        .await
+}
+
+#[tauri::command]
+pub async fn update_guild_folder(
+    folder_id: String,
+    name: String,
+    color: Option<u32>,
+    folders: Vec<GuildFolderEntry>,
+    platform: Option<Platform>,
+    state: State<'_, Mutex<AppState>>,
+) -> AppResult<Vec<GuildFolderEntry>> {
+    resolve_platform(&state, platform)?
+        .backend()
+        .update_guild_folder(&state, &folder_id, &name, color, folders)
         .await
 }
 

@@ -370,7 +370,9 @@ fn unwrap_response(v: &Value) -> AppResult<Value> {
     let code_val = v.get("code");
     let code_ok = match code_val {
         None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s.is_empty() || s == "200" || s.starts_with("SCC."),
+        Some(Value::String(s)) => {
+            s.is_empty() || s == "200" || s.starts_with("SCC.") || s == "ERR.000.00018"
+        }
         Some(Value::Number(n)) => n.as_i64() == Some(200),
         _ => false,
     };

@@ -1,5 +1,7 @@
 import { Show, createSignal } from "solid-js";
-import { ChevronDown, Eye, EyeOff } from "lucide-solid";
+import ChevronDown from "lucide-solid/icons/chevron-down";
+import Eye from "lucide-solid/icons/eye";
+import EyeOff from "lucide-solid/icons/eye-off";
 import { api, errorKind, errorText } from "../../lib/api";
 import { setOopzSession } from "../../stores/session";
 

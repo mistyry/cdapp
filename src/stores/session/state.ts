@@ -26,6 +26,8 @@ export type State = {
   folders: FolderDto[] | null;
   oopzFolders: FolderDto[] | null;
   foldersFailed: boolean;
+  railOrder: string[];
+  openFolders: Record<Platform, string[]>;
   messages: Record<string, Message[]>;
   history: Record<string, History>;
   outbox: Record<string, Outgoing[]>;
@@ -47,7 +49,7 @@ export type State = {
 export const DM_LIST0: DmList = { loaded: false, loading: false, failed: false, page: 0, pageTotal: 1 };
 
 export const [session, setSession] = createStore<State>({
-  phase: "boot", notice: null, oopzNotice: null, loginTarget: null, loadFailed: false, oopzLoadFailed: false, me: null, oopz: null, users: {}, guilds: [], folders: null, oopzFolders: null, foldersFailed: false, messages: {}, history: {}, outbox: {}, unread: {}, access: {}, members: null, gateway: "offline", gatewayInfo: null, gateways: emptyGateways(), recovery: null, error: null, refs: { roles: {}, channels: {} }, focus: null, dms: [], dmList: { ...DM_LIST0 }, dmByUser: {},
+  phase: "boot", notice: null, oopzNotice: null, loginTarget: null, loadFailed: false, oopzLoadFailed: false, me: null, oopz: null, users: {}, guilds: [], folders: null, oopzFolders: null, foldersFailed: false, railOrder: [], openFolders: { kook: [], oopz: [] }, messages: {}, history: {}, outbox: {}, unread: {}, access: {}, members: null, gateway: "offline", gatewayInfo: null, gateways: emptyGateways(), recovery: null, error: null, refs: { roles: {}, channels: {} }, focus: null, dms: [], dmList: { ...DM_LIST0 }, dmByUser: {},
 });
 
 export const report = (e: unknown) => setSession("error", errorText(e));

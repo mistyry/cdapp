@@ -1,5 +1,13 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
-import { CircleDot, HardDrive, Headphones, Keyboard, LogOut, Mic, Palette, User, X } from "lucide-solid";
+import CircleDot from "lucide-solid/icons/circle-dot";
+import HardDrive from "lucide-solid/icons/hard-drive";
+import Headphones from "lucide-solid/icons/headphones";
+import Keyboard from "lucide-solid/icons/keyboard";
+import LogOut from "lucide-solid/icons/log-out";
+import Mic from "lucide-solid/icons/mic";
+import Palette from "lucide-solid/icons/palette";
+import User from "lucide-solid/icons/user";
+import X from "lucide-solid/icons/x";
 import { logoutAll, logoutKook, logoutOopz, openPlatformLogin, session } from "../../stores/session";
 import { setUi, ui } from "../../stores/ui";
 import { DENOISE_MODES, applyDenoise, kookFallback, mic, denoise, denoiseMode, setDenoise, deviceOptions, shownSelection, loadInputs, inputs, selectInput, loadOutputs, outputs, selectOutput, output, setMasterVolume, setMicGain, micTest, stopMicTest, toggleMicTest, voiceActive, voicePlatform } from "../../stores/voice";

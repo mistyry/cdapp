@@ -291,6 +291,15 @@ pub enum GatewayEvent {
     Expired(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuildFolderEntry {
+    pub id: String,
+    pub name: String,
+    pub color: Option<u32>,
+    pub guild_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageContext {

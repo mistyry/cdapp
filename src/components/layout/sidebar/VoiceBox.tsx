@@ -1,6 +1,13 @@
 import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
-import { AudioLines, AudioWaveform, Headphones, Keyboard, Mic, Monitor, PhoneOff, X } from "lucide-solid";
+import AudioLines from "lucide-solid/icons/audio-lines";
+import AudioWaveform from "lucide-solid/icons/audio-waveform";
+import Headphones from "lucide-solid/icons/headphones";
+import Keyboard from "lucide-solid/icons/keyboard";
+import Mic from "lucide-solid/icons/mic";
+import Monitor from "lucide-solid/icons/monitor";
+import PhoneOff from "lucide-solid/icons/phone-off";
+import X from "lucide-solid/icons/x";
 import { dropSelfFromVoice, enterVoice, session } from "../../../stores/session";
 import { canGoLive, canRejoin, denoise, dismissVoice, disconnectVoice, inputMode, latencyLevel, mic, micFailed, output, pttHeld, setDenoise, toggleDeafen, toggleMic, voice, voiceActive, voicePlatform, voiceStatusText } from "../../../stores/voice";
 import { retryShareSdk, shareSdkReady, shareSdkState } from "../../../stores/sounds";

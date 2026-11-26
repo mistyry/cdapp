@@ -1,4 +1,7 @@
-import { Copy, Minus, Square, X } from "lucide-solid";
+import Copy from "lucide-solid/icons/copy";
+import Minus from "lucide-solid/icons/minus";
+import Square from "lucide-solid/icons/square";
+import X from "lucide-solid/icons/x";
 import { closeWindow, maximized, minimize, toggleMaximize } from "../../stores/window";
 
 export default function WindowControls() {

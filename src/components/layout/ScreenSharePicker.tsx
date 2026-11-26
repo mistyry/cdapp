@@ -1,5 +1,7 @@
 import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
-import { Check, Monitor, X } from "lucide-solid";
+import Check from "lucide-solid/icons/check";
+import Monitor from "lucide-solid/icons/monitor";
+import X from "lucide-solid/icons/x";
 import type { ShareSource } from "../../lib/api";
 import { api } from "../../lib/api";
 import { defaultTierFor, frameRatesFor, loadSources, resolutionsFor, setShareAudio, share, shareAudio, sharing, startShare, updateShare } from "../../stores/share";

@@ -1,5 +1,5 @@
 import { Show, createSignal, onCleanup, onMount } from "solid-js";
-import { ChevronLeft } from "lucide-solid";
+import ChevronLeft from "lucide-solid/icons/chevron-left";
 import { enterWorkspace, session, setSession } from "../../stores/session";
 import LoginOverview, { type OverviewRefs } from "./LoginOverview";
 import OopzLogin, { createOopzCtrl } from "./OopzLogin";

@@ -27,6 +27,14 @@ pub(crate) struct CachedPerson {
     pub(crate) avatar: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OopzSubscriptionItem {
+    pub(crate) id: String,
+    pub(crate) group_id: String,
+    pub(crate) group_name: String,
+    pub(crate) item_type: String,
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) enum OopzVoiceBusEvent {
@@ -59,6 +67,7 @@ pub(crate) enum GatewaySubCmd {
 #[derive(Default)]
 struct Inner {
     areas: Vec<String>,
+    subscriptions: Vec<OopzSubscriptionItem>,
     channel_area: HashMap<String, String>,
     channel_kind: HashMap<String, ChannelKind>,
     voice_channels: HashMap<String, Vec<String>>,
@@ -127,6 +136,33 @@ impl OopzCache {
             .lock()
             .map(|g| g.areas.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn set_subscriptions(&self, items: Vec<OopzSubscriptionItem>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.subscriptions = items;
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn subscriptions(&self) -> Vec<OopzSubscriptionItem> {
+        self.inner
+            .lock()
+            .map(|g| g.subscriptions.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn rename_group(&self, group_id: &str, name: &str) {
+        if group_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            for item in &mut g.subscriptions {
+                if item.group_id == group_id {
+                    name.clone_into(&mut item.group_name);
+                }
+            }
+        }
     }
 
     pub(crate) fn record_channels(&self, area_id: &str, list: &[Channel]) {

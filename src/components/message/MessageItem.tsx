@@ -1,6 +1,11 @@
 import { For, Match, Show, Switch, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
-import { Ellipsis, MessageSquare, Pencil, Reply, SmilePlus, Trash2 } from "lucide-solid";
+import Ellipsis from "lucide-solid/icons/ellipsis";
+import MessageSquare from "lucide-solid/icons/message-square";
+import Pencil from "lucide-solid/icons/pencil";
+import Reply from "lucide-solid/icons/reply";
+import SmilePlus from "lucide-solid/icons/face-slightly-smiling-plus";
+import Trash2 from "lucide-solid/icons/trash";
 import type { Message, Reaction } from "../../stores/types";
 import { emojiUrl, safeUrl } from "../../lib/kmarkdown";
 import { Kind, isText, label, parseCards, sizeText } from "../../lib/content";

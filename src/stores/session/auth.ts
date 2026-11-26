@@ -8,6 +8,7 @@ import { resetAccess } from "./access";
 import { remember, toUser } from "./convert";
 import { dmOf, loadDms, resetDm } from "./dm";
 import { resetEdit } from "./edit";
+import { loadOpenFolders, loadRailOrder, resetFolderState } from "./folders";
 import { resetGateway, resetPlatformGateway, startGateway, stopListeners } from "./gateway";
 import { resetHistory } from "./history";
 import { closeMembers, dropSubscription } from "./members";
@@ -52,6 +53,8 @@ async function enterOopz(prefsOwner = false) {
   const needGateway = oopzEnteredAccount !== gen;
   oopzEnteredAccount = gen;
   rememberOopz(profile);
+  void loadOpenFolders("oopz", profile.uid);
+  if (session.me) void loadRailOrder();
   if (prefsOwner) {
     syncActivePlatform("oopz");
     void loadPeerVolumes(profile.uid);
@@ -150,6 +153,8 @@ export async function enter(meRaw?: Raw) {
     kookEnteredAccount = gen;
     clearKookFallback();
     setSession({ me, phase: "ready", notice: null, error: null, loginTarget: null });
+    void loadOpenFolders("kook", me.id);
+    if (session.oopz) void loadRailOrder();
     void loadPeerVolumes(me.id);
     void loadShareAudio(me.id);
     void loadStageCollapsed(me.id);
@@ -246,6 +251,7 @@ function resetAllSessionStores(keepSettings = false) {
   resetUnread();
   resetGateway();
   resetEdit();
+  resetFolderState();
   resetUi(keepSettings);
   resetVoice();
   resetShareAudio();
@@ -257,6 +263,8 @@ function resetAllSessionStores(keepSettings = false) {
     folders: null,
     oopzFolders: null,
     foldersFailed: false,
+    railOrder: [],
+    openFolders: { kook: [], oopz: [] },
     messages: {},
     history: {},
     outbox: {},
@@ -314,6 +322,8 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
     guilds: oopzGuilds,
     folders: null,
     foldersFailed: false,
+    railOrder: [],
+    openFolders: { kook: [], oopz: [...session.openFolders.oopz] },
     messages: keepRecords(session.messages, keepKeys),
     history: keepRecords(session.history, keepKeys),
     outbox: keepRecords(session.outbox, keepKeys),
@@ -326,6 +336,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
     dmByUser: keptDmByUser,
   });
   resetPlatformGateway("kook");
+  resetFolderState("kook");
   resetUi(keepSettings);
   if (viewingOopz) setUi({ view: keptView, target: keptTarget });
   else if (oopzGuilds[0]) void selectGuild(oopzGuilds[0].id);
@@ -375,7 +386,8 @@ function clearOopzData() {
     setSession({ dms: session.dms.filter((c) => c.platform !== "oopz"), dmByUser: keptDmByUser });
   }
   if (session.members && oopzIds.has(session.members.guildId)) closeMembers();
-  setSession({ oopzFolders: null, oopzLoadFailed: false });
+  resetFolderState("oopz");
+  setSession({ oopzFolders: null, oopzLoadFailed: false, railOrder: [], openFolders: { kook: [...session.openFolders.kook], oopz: [] } });
   if (ui.target.kind === "dm" && oopzDms.some((c) => c.code === (ui.target.kind === "dm" ? ui.target.chatId : ""))) {
     st.epoch++;
     setUi({ target: NONE });

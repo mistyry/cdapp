@@ -1,5 +1,15 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { ArrowLeft, Fullscreen, Headphones, Maximize, Mic, Minimize, PictureInPicture2, RotateCw, Shrink, Volume2, X } from "lucide-solid";
+import ArrowLeft from "lucide-solid/icons/arrow-left";
+import Fullscreen from "lucide-solid/icons/fullscreen";
+import Headphones from "lucide-solid/icons/headphones";
+import Maximize from "lucide-solid/icons/maximize";
+import Mic from "lucide-solid/icons/mic";
+import Minimize from "lucide-solid/icons/minimize";
+import PictureInPicture2 from "lucide-solid/icons/picture-in-picture-2";
+import RotateCw from "lucide-solid/icons/rotate-cw";
+import Shrink from "lucide-solid/icons/shrink";
+import Volume2 from "lucide-solid/icons/volume-2";
+import X from "lucide-solid/icons/x";
 import { attachCanvas, detachCanvas, refreshBusy, refreshWatch, setShareVolume, setWatchMode, stopWatch, toggleShareMute, watch, watchingSelf } from "../../stores/watch";
 import { SHARE_VOLUME_MAX, mic, micFailed, output, shareVolumeOf, toggleDeafen, toggleMic, voice } from "../../stores/voice";
 import { HeadphoneOffIcon, MicOffIcon, SpeakerOffMark } from "../common/icons";

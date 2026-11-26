@@ -10,6 +10,7 @@ import { expire, expireOopz } from "./auth";
 import { parse, plainContent, remember, rememberRefs, stamp, toLive, toQuote, toUser, voiceUsers } from "./convert";
 import { dmPlatform, loadDms, noteDmRead, onPrivate, refreshDm } from "./dm";
 import { applyReaction, onUpdated, removeMessage } from "./edit";
+import { applyRemoteKookFolders } from "./folders";
 import { append, refreshLatest } from "./history";
 import { dropSubscription, ensureMembers, invalidateMembers, onUserList, patchMember } from "./members";
 import { activate, activated, refreshGuild, reloadChannels, visited } from "./nav";
@@ -448,6 +449,10 @@ export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
       const platform = platformHint ?? dmPlatform(code);
       if (!code || !eid || (!user && platform !== "oopz")) break;
       applyReaction(dmKey(code), String(body.rong_id ?? body.msg_id ?? ""), { id: eid, name: String(body.emoji?.name ?? eid) }, user, c.type === "private_add_reaction");
+      break;
+    }
+    case "guild_folders_updated": {
+      if (Array.isArray(body.folders)) applyRemoteKookFolders(body.folders);
       break;
     }
     case "updated_guild": {

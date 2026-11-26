@@ -135,3 +135,34 @@ test("shareStart、watchStart 与 voiceLeave 按 platform 路由未认证回调�
   expect(kookHits).toEqual(["KOOK 共享 401", "KOOK 观看 401"]);
   expect(oopzHits).toEqual(["OOPZ 共享 401", "OOPZ 观看 401", "OOPZ 离房 401"]);
 });
+
+test("服务器排序、文件夹更新与跨平台索引命令透传参数并隔离未认证回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  const folders = [{ id: "f1", name: "组", color: 9408511, guildIds: ["g1", "g2"] }];
+  await api.sortGuilds(folders);
+  await api.sortGuilds(folders, "oopz");
+  await api.updateGuildFolder("f1", "新名", 9408511, folders);
+  await api.updateGuildFolder("f1", "域组", null, folders, "oopz");
+  await api.railOrder("k:1|o:2");
+  await api.setRailOrder("k:1|o:2", ["oopz:g:o1", "kook:g:k1"]);
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["sort_guilds", { folders }],
+    ["sort_guilds", { folders, platform: "oopz" }],
+    ["update_guild_folder", { folderId: "f1", name: "新名", color: 9408511, folders }],
+    ["update_guild_folder", { folderId: "f1", name: "域组", color: null, folders, platform: "oopz" }],
+    ["rail_order", { scope: "k:1|o:2" }],
+    ["set_rail_order", { scope: "k:1|o:2", order: ["oopz:g:o1", "kook:g:k1"] }],
+  ]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 排序 401" });
+  await expect(api.sortGuilds(folders, "oopz")).rejects.toBeDefined();
+  nextError = JSON.stringify({ kind: "unauthorized", message: "KOOK 改名 401" });
+  await expect(api.updateGuildFolder("f1", "新名", null, folders)).rejects.toBeDefined();
+  expect(oopzHits).toEqual(["OOPZ 排序 401"]);
+  expect(kookHits).toEqual(["KOOK 改名 401"]);
+});

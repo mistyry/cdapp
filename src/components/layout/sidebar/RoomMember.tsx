@@ -1,5 +1,8 @@
 import { Show, createSignal } from "solid-js";
-import { HeadphoneOff, Mic, MicOff, ScreenShare } from "lucide-solid";
+import HeadphoneOff from "lucide-solid/icons/headphone-off";
+import Mic from "lucide-solid/icons/mic";
+import MicOff from "lucide-solid/icons/mic-off";
+import ScreenShare from "lucide-solid/icons/screen-share";
 import { liveOf } from "../../../stores/session";
 import { share } from "../../../stores/share";
 import { isSpeaking, mic, micFailed, micText, output, voice, volumeOf, type VoicePeer } from "../../../stores/voice";
