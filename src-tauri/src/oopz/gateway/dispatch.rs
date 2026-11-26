@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 
 use super::super::cache::{OopzCache, OopzVoiceBusEvent};
 use super::normalize::{normalize_oopz_message, resolve_dm_peer};
-use super::protocol::{Frame, parse_fps_value, parse_resolution_value, str_any, unwrap_nested};
+use super::protocol::{
+    Frame, int_any, parse_fps_value, parse_resolution_value, str_any, u64_any, unwrap_nested,
+};
 use crate::platform::types::GatewayEvent;
 
 fn handle_chat_frame(
@@ -81,7 +83,7 @@ fn handle_edit_frame(body: &Value, is_guild: bool) -> Vec<GatewayEvent> {
         .and_then(Value::as_str)
         .or_else(|| data.get("content").and_then(Value::as_str))
         .unwrap_or_default();
-    let updated_at = data.get("editTime").and_then(Value::as_i64).unwrap_or(0);
+    let updated_at = int_any(&data, &["editTime"]);
     let sys_type = if is_guild {
         "message_updated"
     } else {
@@ -224,7 +226,7 @@ fn handle_live_frame(body: &Value, cache: &OopzCache) -> Vec<GatewayEvent> {
     let in_live = str_any(&data, &["state"]) == "OPEN";
     let res = parse_resolution_value(&str_any(&data, &["dimensions"]));
     let fps = parse_fps_value(&str_any(&data, &["framerate"]));
-    let limit = data.get("peopleLimit").and_then(Value::as_u64).unwrap_or(0);
+    let limit = u64_any(&data, &["peopleLimit"]);
     cache.emit_voice_bus(OopzVoiceBusEvent::PeerState {
         area: area.clone(),
         channel: channel.clone(),
@@ -264,7 +266,7 @@ fn handle_control_frame(
     let area = str_any(&data, &["area"]);
     match event {
         11 => {
-            let disable_to = data.get("disableTo").and_then(Value::as_i64).unwrap_or(0);
+            let disable_to = int_any(&data, &["disableTo"]);
             cache.emit_voice_bus(OopzVoiceBusEvent::VoiceDisabled {
                 area: area.clone(),
                 disable_to,

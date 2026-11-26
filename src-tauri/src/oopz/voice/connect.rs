@@ -318,6 +318,14 @@ async fn attempt(
     attempt_entered(ctx, &entered, ctl, sink, prefs).await
 }
 
+fn val_i64(v: Option<&Value>) -> i64 {
+    match v {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn parse_entered(entered: &Value) -> Result<(String, String, String, bool), Outcome> {
     let room_id = val_str(entered.get("roomId"));
     let token = val_str(entered.get("supplierSign"));
@@ -330,10 +338,7 @@ fn parse_entered(entered: &Value) -> Result<(String, String, String, bool), Outc
     let app_id = parse_rtc_binding(&token)
         .map(|b| b.app_id)
         .map_err(|e| Outcome::End(EndReason::JoinFailed, Some(e.to_string())))?;
-    let disable_to = entered
-        .get("disableVoiceTo")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let disable_to = val_i64(entered.get("disableVoiceTo"));
     let server_disabled = disable_to > now_ms();
     log::info!(
         "OOPZ enter_channel 成功 room_id={room_id} server_disabled={server_disabled} disable_to={disable_to}"

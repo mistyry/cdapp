@@ -95,6 +95,44 @@ pub(super) fn str_any(v: &Value, keys: &[&str]) -> String {
     String::new()
 }
 
+pub(super) fn int_any(v: &Value, keys: &[&str]) -> i64 {
+    for k in keys {
+        match v.get(*k) {
+            Some(Value::Number(n)) => {
+                if let Some(i) = n.as_i64() {
+                    return i;
+                }
+            }
+            Some(Value::String(s)) => {
+                if let Ok(i) = s.trim().parse::<i64>() {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+pub(super) fn u64_any(v: &Value, keys: &[&str]) -> u64 {
+    for k in keys {
+        match v.get(*k) {
+            Some(Value::Number(n)) => {
+                if let Some(u) = n.as_u64() {
+                    return u;
+                }
+            }
+            Some(Value::String(s)) => {
+                if let Ok(u) = s.trim().parse::<u64>() {
+                    return u;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
 pub(crate) fn timestamp_to_ms(raw: &str) -> i64 {
     let parsed = raw.trim().parse::<i64>().unwrap_or(0);
     if parsed > 10_000_000_000_000 {

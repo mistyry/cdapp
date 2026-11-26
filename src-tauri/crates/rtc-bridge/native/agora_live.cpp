@@ -1,5 +1,7 @@
 #include "agora_internal.h"
 
+#include <cstring>
+
 using namespace agora;
 using namespace agora::rtc;
 using namespace agora::media;
@@ -76,6 +78,13 @@ void set_push_cb(volc_event_fn cb, void* user) {
 
 bool is_screen(VIDEO_SOURCE_TYPE s) { return s == VIDEO_SOURCE_SCREEN_PRIMARY; }
 
+void handle_local_video_stats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s) {
+    if (!is_screen(source)) return;
+    InterlockedExchange(&agora_internal::g_push_kbps, static_cast<LONG>(s.sentBitrate));
+    InterlockedExchange(&agora_internal::g_push_fps, static_cast<LONG>(s.encoderOutputFrameRate));
+    pemit(SHARE_EV_STATS, s.sentBitrate, s.encoderOutputFrameRate, s.encodedFrameWidth, s.encodedFrameHeight);
+}
+
 struct InitHandler : IRtcEngineEventHandler {
     void onFirstLocalVideoFrame(VIDEO_SOURCE_TYPE source, int width, int height, int) override {
         if (is_screen(source)) pemit(SHARE_EV_FIRST_FRAME, width, height);
@@ -92,10 +101,7 @@ struct InitHandler : IRtcEngineEventHandler {
         pemit(SHARE_EV_VIDEO_STATE, state, reason);
     }
     void onLocalVideoStats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s) override {
-        if (!is_screen(source)) return;
-        InterlockedExchange(&agora_internal::g_push_kbps, static_cast<LONG>(s.sentBitrate));
-        InterlockedExchange(&agora_internal::g_push_fps, static_cast<LONG>(s.encoderOutputFrameRate));
-        pemit(SHARE_EV_STATS, s.sentBitrate, s.encoderOutputFrameRate, s.encodedFrameWidth, s.encodedFrameHeight);
+        handle_local_video_stats(source, s);
     }
 } g_init_handler;
 
@@ -104,6 +110,9 @@ struct PushHandler : IRtcEngineEventHandler {
     void onRejoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
     void onError(int err, const char*) override { pemit(SHARE_EV_ERROR, err); }
     void onTokenPrivilegeWillExpire(const char*) override { pemit(SHARE_EV_TOKEN_WILL_EXPIRE); }
+    void onLocalVideoStats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s) override {
+        handle_local_video_stats(source, s);
+    }
     void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE reason) override {
         if (state == CONNECTION_STATE_FAILED) pemit(SHARE_EV_ROOM_STATE, -10000 - static_cast<int32_t>(reason));
     }
@@ -183,13 +192,82 @@ void stop_push() {
     agora_internal::release_if_idle();
 }
 
-bool monitor_rect(uint64_t id, rtc::Rectangle* out) {
-    MONITORINFO mi;
+struct MonitorMeta {
+    uint64_t hmon = 0;
+    rtc::Rectangle rect;
+    char device[64] = {0};
+    bool primary = false;
+};
+
+bool monitor_meta(uint64_t id, MonitorMeta* out) {
+    MONITORINFOEXW mi;
+    ZeroMemory(&mi, sizeof mi);
     mi.cbSize = sizeof mi;
     if (!GetMonitorInfoW(reinterpret_cast<HMONITOR>(id), &mi)) return false;
-    *out = rtc::Rectangle(mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                          mi.rcMonitor.bottom - mi.rcMonitor.top);
+    out->hmon = id;
+    out->rect = rtc::Rectangle(mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                               mi.rcMonitor.bottom - mi.rcMonitor.top);
+    out->primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    out->device[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, mi.szDevice, -1, out->device, static_cast<int>(sizeof out->device), nullptr,
+                        nullptr);
     return true;
+}
+
+const char* base_name(const char* s) {
+    if (!s) return "";
+    const char* p = strrchr(s, '\\');
+    return p ? p + 1 : s;
+}
+
+bool find_display_id(const MonitorMeta& mon, int64_t* out_id) {
+    if (!agora_internal::g_engine) return false;
+    const ::SIZE thumb_sz = {1, 1};
+    IScreenCaptureSourceList* list = agora_internal::g_engine->getScreenCaptureSources(thumb_sz, thumb_sz, true);
+    if (!list) return false;
+    int best_rank = 99;
+    int64_t best_id = 0;
+    int non_primary_count = 0;
+    int64_t only_non_primary_id = 0;
+    const char* mon_tail = base_name(mon.device);
+    const unsigned int n = list->getCount();
+    for (unsigned int i = 0; i < n; i++) {
+        ScreenCaptureSourceInfo info = list->getSourceInfo(i);
+        if (info.type != ScreenCaptureSourceType_Screen) continue;
+        if (!info.primaryMonitor) {
+            non_primary_count++;
+            only_non_primary_id = info.sourceId;
+        }
+        int rank = 99;
+        if (info.sourceId == static_cast<int64_t>(mon.hmon)) {
+            rank = 1;
+        } else if (info.sourceName && mon.device[0] &&
+                   (_stricmp(info.sourceName, mon.device) == 0 ||
+                    _stricmp(base_name(info.sourceName), mon_tail) == 0)) {
+            rank = 2;
+        } else if (info.position.x == mon.rect.x && info.position.y == mon.rect.y &&
+                   info.position.width == mon.rect.width && info.position.height == mon.rect.height) {
+            rank = 3;
+        } else if (info.position.x == mon.rect.x && info.position.y == mon.rect.y) {
+            rank = 4;
+        } else if (mon.primary && info.primaryMonitor) {
+            rank = 5;
+        }
+        if (rank < best_rank) {
+            best_rank = rank;
+            best_id = info.sourceId;
+        }
+    }
+    list->release();
+    if (best_rank < 99) {
+        *out_id = best_id;
+        return true;
+    }
+    if (!mon.primary && non_primary_count == 1) {
+        *out_id = only_non_primary_id;
+        return true;
+    }
+    return false;
 }
 
 }
@@ -209,11 +287,11 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
     int raw = 0;
     AcquireSRWLockExclusive(&agora_internal::g_lock);
     uid_t uid = 0;
-    rtc::Rectangle screen;
+    MonitorMeta mon;
     const bool window = live->source_kind == 1;
     if (agora_internal::g_pushing) {
         rc = SHARE_ERR_STATE;
-    } else if (!agora_internal::parse_uid(live->uid, &uid) || (!window && !monitor_rect(live->source_id, &screen))) {
+    } else if (!agora_internal::parse_uid(live->uid, &uid) || (!window && !monitor_meta(live->source_id, &mon))) {
         rc = SHARE_ERR_SOURCE;
     } else {
         g_push_uid = uid;
@@ -250,10 +328,19 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
                 g_cap.enableHighLight = true;
                 g_cap.highLightColor = 0xFFFFD700;
                 g_cap.highLightWidth = 5;
-                raw = window ? agora_internal::g_engine->startScreenCaptureByWindowId(
-                                   static_cast<int64_t>(live->source_id), rtc::Rectangle(), g_cap)
-                             : agora_internal::g_engine->startScreenCaptureByScreenRect(screen, rtc::Rectangle(),
-                                                                                        g_cap);
+                if (window) {
+                    raw = agora_internal::g_engine->startScreenCaptureByWindowId(
+                        static_cast<int64_t>(live->source_id), rtc::Rectangle(), g_cap);
+                } else {
+                    int64_t display_id = 0;
+                    if (find_display_id(mon, &display_id)) {
+                        raw = agora_internal::g_engine->startScreenCaptureByDisplayId(display_id, rtc::Rectangle(),
+                                                                                       g_cap);
+                    } else {
+                        raw = agora_internal::g_engine->startScreenCaptureByScreenRect(mon.rect, rtc::Rectangle(),
+                                                                                         g_cap);
+                    }
+                }
                 if (raw != 0) {
                     stop_push();
                     rc = SHARE_ERR_CAPTURE;

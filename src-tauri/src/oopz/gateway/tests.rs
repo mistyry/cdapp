@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::super::cache::OopzCache;
+use super::super::cache::{OopzCache, OopzVoiceBusEvent};
 use super::dispatch::handle_frame;
 use super::normalize::normalize_oopz_message;
 use super::protocol::{Frame, decode_frame, encode_frame};
@@ -165,4 +165,102 @@ fn reaction_frame_does_not_misattribute_anchor_as_reactor() {
         panic!();
     };
     assert_eq!(v2["content"]["body"]["user_id"], "reactor-1");
+}
+
+#[test]
+fn control_voice_disable_parses_string_and_number_disable_to() {
+    let cache = OopzCache::default();
+    let mut rx = cache.subscribe_voice_bus();
+
+    let f_str = Frame {
+        event: 11,
+        body: json!({
+            "ackId": "0",
+            "type": "",
+            "area": "a1",
+            "disableTo": "1795524926786"
+        }),
+    };
+    let evs_str = handle_frame(&f_str, "me", &cache);
+    let GatewayEvent::Event(v_str) = &evs_str[0] else {
+        panic!();
+    };
+    assert_eq!(v_str["content"]["body"]["disableTo"], 1_795_524_926_786i64);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        OopzVoiceBusEvent::VoiceDisabled { area, disable_to: 1_795_524_926_786 } if area == "a1"
+    ));
+
+    let f_zero_str = Frame {
+        event: 11,
+        body: json!({
+            "area": "a1",
+            "disableTo": "0"
+        }),
+    };
+    let evs_zero_str = handle_frame(&f_zero_str, "me", &cache);
+    let GatewayEvent::Event(v_zero_str) = &evs_zero_str[0] else {
+        panic!();
+    };
+    assert_eq!(v_zero_str["content"]["body"]["disableTo"], 0);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        OopzVoiceBusEvent::VoiceDisabled { area, disable_to: 0 } if area == "a1"
+    ));
+
+    let f_num = Frame {
+        event: 11,
+        body: json!({
+            "area": "a1",
+            "disableTo": 0
+        }),
+    };
+    let evs_num = handle_frame(&f_num, "me", &cache);
+    let GatewayEvent::Event(v_num) = &evs_num[0] else {
+        panic!();
+    };
+    assert_eq!(v_num["content"]["body"]["disableTo"], 0);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        OopzVoiceBusEvent::VoiceDisabled { area, disable_to: 0 } if area == "a1"
+    ));
+
+    let f_edit = Frame {
+        event: 57,
+        body: json!({
+            "messageId": "m1",
+            "channel": "c1",
+            "text": "edited",
+            "editTime": "1795524926999"
+        }),
+    };
+    let ev_edit = handle_frame(&f_edit, "me", &cache);
+    let GatewayEvent::Event(v_edit) = &ev_edit[0] else {
+        panic!();
+    };
+    assert_eq!(
+        v_edit["content"]["body"]["updated_at"],
+        1_795_524_926_999i64
+    );
+
+    let f_live = Frame {
+        event: 33,
+        body: json!({
+            "area": "a1",
+            "channel": "c1",
+            "uid": "u1",
+            "state": "OPEN",
+            "framerate": "60",
+            "dimensions": "1080p",
+            "peopleLimit": "25"
+        }),
+    };
+    let ev_live = handle_frame(&f_live, "me", &cache);
+    let GatewayEvent::Event(v_live) = &ev_live[0] else {
+        panic!();
+    };
+    assert_eq!(
+        v_live["content"]["body"]["user"]["live_info"]["audience_limit"],
+        25
+    );
 }

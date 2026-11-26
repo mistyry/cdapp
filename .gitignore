@@ -12,6 +12,7 @@ docs/
 .codex/
 .claude/
 /poc/
+/verify/
 AGENTS.md
 CLAUDE.md
 CLAUDE.local.md
