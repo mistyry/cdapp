@@ -712,6 +712,7 @@ dependencies = [
  "opus",
  "png",
  "rand",
+ "regex",
  "reqwest",
  "rtc",
  "serde",

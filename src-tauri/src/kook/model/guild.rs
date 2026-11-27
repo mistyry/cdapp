@@ -3,6 +3,7 @@ use serde_json::Value;
 use super::{
     GuildAccess, LiveInfo, Member, MemberPage, Role, VoiceUser, bits_of, id_of, int_of, kind_name,
 };
+use crate::platform::types::{ActivityKind, MemberActivity};
 
 impl LiveInfo {
     #[must_use]
@@ -96,6 +97,51 @@ impl GuildAccess {
     }
 }
 
+fn kook_activity(v: &Value) -> Option<MemberActivity> {
+    if let Some(game) = v.get("game").filter(|g| g.is_object())
+        && game.get("hidden").and_then(Value::as_bool) != Some(true)
+    {
+        let name = game
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(name) = name {
+            let kind = if int_of(game.get("game_type")) == Some(6) {
+                ActivityKind::Application
+            } else {
+                ActivityKind::Game
+            };
+            return Some(MemberActivity {
+                kind,
+                name: name.to_owned(),
+                detail: String::new(),
+            });
+        }
+    }
+    if let Some(music) = v.get("music").filter(|m| m.is_object()) {
+        let name = music
+            .get("music_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(name) = name {
+            let detail = music
+                .get("singer")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            return Some(MemberActivity {
+                kind: ActivityKind::Music,
+                name: name.to_owned(),
+                detail,
+            });
+        }
+    }
+    None
+}
+
 impl Member {
     #[must_use]
     pub fn from_raw(v: &Value) -> Option<Self> {
@@ -105,13 +151,14 @@ impl Member {
                 .unwrap_or_default()
                 .to_owned()
         };
+        let online = v.get("online").and_then(Value::as_bool).unwrap_or(false);
         Some(Self {
             id: id_of(v.get("id"))?,
             username: s("username"),
             nickname: s("nickname"),
             identify_num: s("identify_num"),
             avatar: s("avatar"),
-            online: v.get("online").and_then(Value::as_bool).unwrap_or(false),
+            online,
             bot: v.get("bot").and_then(Value::as_bool).unwrap_or(false),
             roles: v
                 .get("roles")
@@ -123,6 +170,7 @@ impl Member {
                 .unwrap_or(0),
             pid: String::new(),
             common_id: String::new(),
+            activity: online.then(|| kook_activity(v)).flatten(),
         })
     }
 }
@@ -130,11 +178,36 @@ impl Member {
 impl MemberPage {
     #[allow(clippy::missing_errors_doc)]
     pub fn from_raw(data: &Value) -> Result<Self, String> {
+        let num = |v: Option<&Value>| int_of(v).and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+        if let Some(Value::Array(items)) = data.get("data") {
+            let items: Vec<Member> = items.iter().filter_map(Member::from_raw).collect();
+            let raw_total = num(data.get("user_count").or_else(|| data.get("count")));
+            let online = num(data.get("online_count"));
+            let offline = data
+                .get("offline_count")
+                .map_or_else(|| raw_total.saturating_sub(online), |v| num(Some(v)));
+            let total = if raw_total > 0 {
+                raw_total
+            } else {
+                online
+                    .saturating_add(offline)
+                    .max(u64::try_from(items.len()).unwrap_or(0))
+            };
+            let page = u32::try_from(num(data.get("page"))).unwrap_or(1).max(1);
+            let page_total = u32::try_from(total.div_ceil(50)).unwrap_or(u32::MAX).max(1);
+            return Ok(Self {
+                items,
+                page,
+                page_total,
+                total,
+                online,
+                offline,
+            });
+        }
         let Some(Value::Array(items)) = data.get("items") else {
             return Err(format!("成员列表格式异常：{}", kind_name(data)));
         };
         let meta = data.get("meta");
-        let num = |v: Option<&Value>| int_of(v).and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
         let items: Vec<Member> = items.iter().filter_map(Member::from_raw).collect();
         let total = num(meta.and_then(|m| m.get("total")));
         let online = num(data.get("online_count"));

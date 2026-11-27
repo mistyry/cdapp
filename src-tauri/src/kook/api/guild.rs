@@ -143,14 +143,92 @@ impl Api {
         guild_id: &str,
         channel_id: Option<&str>,
         page: u32,
+        session: Option<&str>,
     ) -> AppResult<MemberPage> {
-        let n = page.max(1).to_string();
-        let mut q = vec![("guild_id", guild_id), ("page", &n), ("page_size", "50")];
-        if let Some(c) = channel_id {
-            q.push(("channel_id", c));
+        let p = page.max(1);
+        let offset = (u64::from(p - 1) * 50).to_string();
+        let mut q = vec![("offset", offset.as_str()), ("perPage", "50")];
+        if let Some(c) = channel_id.filter(|s| !s.is_empty()) {
+            q.push(("c", c));
         }
-        let data = self.get("/api/v3/guild/user-list", &q).await?;
-        MemberPage::from_raw(&data).map_err(AppError::Format)
+        let path = format!("/api/v2/guilds/users-v2/{guild_id}");
+        let sid = session.filter(|s| !s.is_empty());
+        let data = match sid {
+            Some(sid) => self.get_with_session(&path, &q, sid).await?,
+            None => self.get(&path, &q).await?,
+        };
+        let mut parsed = MemberPage::from_raw(&data).map_err(AppError::Format)?;
+        parsed.page = p;
+        Ok(parsed)
+    }
+
+    pub async fn games(&self) -> AppResult<Value> {
+        self.get("/api/v2/games", &()).await
+    }
+
+    pub async fn upsert_custom_game(
+        &self,
+        name: &str,
+        process_name: &str,
+        start_time: i64,
+    ) -> AppResult<Value> {
+        self.post(
+            "/api/v2/games",
+            &json!({
+                "name": name,
+                "process_name": process_name,
+                "start_time": start_time,
+            }),
+        )
+        .await
+    }
+
+    pub async fn set_custom_game_hidden(&self, game_id: i64, hidden: bool) -> AppResult<()> {
+        self.post(
+            "/api/v3/game/set-custom-info-hidden",
+            &json!({
+                "game_id": game_id.to_string(),
+                "hidden": hidden,
+            }),
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn delete_custom_game(&self, game_id: i64) -> AppResult<()> {
+        let path = format!("/api/v2/games/{game_id}");
+        self.delete(&path).await.map(drop)
+    }
+
+    pub async fn set_game_activity(&self, game_id: i64, session: &str) -> AppResult<()> {
+        let path = format!("/api/v2/games/activity/{game_id}");
+        self.patch_with_session(&path, session).await.map(drop)
+    }
+
+    pub async fn set_music_activity(
+        &self,
+        software: &str,
+        singer: &str,
+        music_name: &str,
+        session: &str,
+    ) -> AppResult<()> {
+        self.post_with_session(
+            "/api/v2/games/music-activity",
+            &json!({
+                "software": software,
+                "singer": singer,
+                "music_name": music_name,
+            }),
+            session,
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn clear_music_activity(&self, session: &str) -> AppResult<()> {
+        self.post_with_session("/api/v2/games/music-activity", &json!({}), session)
+            .await
+            .map(drop)
     }
 
     pub async fn subscribe_members(

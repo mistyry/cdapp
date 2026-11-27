@@ -292,6 +292,7 @@ pub(super) async fn logout(
     state: &Mutex<AppState>,
     voice: &VoiceState,
 ) -> AppResult<()> {
+    crate::activity::clear_platform(&app, Platform::Oopz).await;
     let (old, all_logged_out, cleared) = {
         let mut s = lock(state)?;
         stop_oopz_gateway(&mut s);
@@ -305,6 +306,7 @@ pub(super) async fn logout(
         sync_denoise_auth(&s);
         (old, s.token.is_none(), crate::oopz::auth::clear())
     };
+    crate::activity::wake(&app);
     let old_voice = {
         let mut slot = voice.0.lock().await;
         take_platform_voice_on_logout(&mut slot, Platform::Oopz, all_logged_out)

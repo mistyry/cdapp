@@ -1,14 +1,17 @@
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
+use aws_lc_rs::cipher::{AES_256, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey};
+use aws_lc_rs::iv::FixedLength;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{
     KeyPair, OAEP_SHA256_MGF1SHA256, OaepPublicEncryptingKey, PublicEncryptingKey,
 };
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
 use md5::{Digest as _, Md5};
+use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 
@@ -73,6 +76,35 @@ pub(crate) fn encrypt_password(password: &str) -> AppResult<String> {
         .encrypt(&OAEP_SHA256_MGF1SHA256, password.as_bytes(), &mut out, None)
         .map_err(|_| AppError::Other("密码加密失败".into()))?;
     Ok(STANDARD.encode(encrypted))
+}
+
+const SYS_SETTINGS_KEY_B64: &str = "blkzbXhVeHMxSkNYN3NQNFlyZDVZRGF5WEc2NVRQSHI=";
+const SYS_SETTINGS_IV_B64: &str = "8ypRJNyK5KY4IDb3ZMTekQ==";
+
+pub(crate) fn decrypt_system_settings(ciphertext: &str) -> AppResult<Value> {
+    let clean: String = ciphertext.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut buf = URL_SAFE
+        .decode(&clean)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(&clean))
+        .or_else(|_| STANDARD.decode(&clean))
+        .map_err(|e| AppError::Format(format!("系统配置解码失败：{e}")))?;
+    let key_bytes = STANDARD
+        .decode(SYS_SETTINGS_KEY_B64)
+        .map_err(|_| AppError::Other("系统配置密钥无效".into()))?;
+    let iv_vec = STANDARD
+        .decode(SYS_SETTINGS_IV_B64)
+        .map_err(|_| AppError::Other("系统配置 IV 无效".into()))?;
+    let iv: [u8; 16] = iv_vec
+        .try_into()
+        .map_err(|_| AppError::Other("系统配置 IV 长度无效".into()))?;
+    let unbound = UnboundCipherKey::new(&AES_256, &key_bytes)
+        .map_err(|_| AppError::Other("系统配置解密器初始化失败".into()))?;
+    let key = PaddedBlockDecryptingKey::cbc_pkcs7(unbound)
+        .map_err(|_| AppError::Other("系统配置解密模式初始化失败".into()))?;
+    let plain = key
+        .decrypt(&mut buf, DecryptionContext::Iv128(FixedLength::from(iv)))
+        .map_err(|_| AppError::Format("系统配置解密失败".into()))?;
+    Ok(serde_json::from_slice(plain)?)
 }
 
 #[must_use]
@@ -169,5 +201,26 @@ mod tests {
             a.bytes()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase() || c == b'-')
         );
+    }
+
+    #[test]
+    fn decrypt_system_settings_round_trips_url_safe_base64() {
+        use aws_lc_rs::cipher::{EncryptionContext, PaddedBlockEncryptingKey};
+
+        let key_bytes = STANDARD.decode(SYS_SETTINGS_KEY_B64).unwrap();
+        let iv: [u8; 16] = STANDARD
+            .decode(SYS_SETTINGS_IV_B64)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let unbound = UnboundCipherKey::new(&AES_256, &key_bytes).unwrap();
+        let enc = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).unwrap();
+        let mut buf = br#"{"gameJson":"https://cdn.oopz.cn/game.json"}"#.to_vec();
+        let _ = enc
+            .less_safe_encrypt(&mut buf, EncryptionContext::Iv128(FixedLength::from(iv)))
+            .unwrap();
+        let encoded = URL_SAFE.encode(&buf);
+        let parsed = decrypt_system_settings(&encoded).unwrap();
+        assert_eq!(parsed["gameJson"], "https://cdn.oopz.cn/game.json");
     }
 }

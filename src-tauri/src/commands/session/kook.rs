@@ -121,11 +121,21 @@ pub(super) async fn logout(
     state: &Mutex<AppState>,
     voice: &VoiceState,
 ) -> AppResult<()> {
-    let (all_logged_out, cleared) = {
-        let mut s = lock(state)?;
+    let (all_logged_out, cleared) = crate::activity::clear_kook_on_logout(&app, || {
+        let Ok(mut s) = lock(state) else {
+            return (None, None, false, Err(AppError::Other("状态锁损坏".into())));
+        };
+        let token = s.token.clone();
+        let session_id = s.session_id.clone();
         reset(&mut s);
-        (s.oopz.is_none(), auth::clear_token())
-    };
+        (
+            token,
+            session_id,
+            s.token.is_none(),
+            Ok((s.oopz.is_none(), auth::clear_token())),
+        )
+    })
+    .await?;
     let old = {
         let mut slot = voice.0.lock().await;
         take_platform_voice_on_logout(&mut slot, Platform::Kook, all_logged_out)

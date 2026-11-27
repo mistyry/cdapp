@@ -217,6 +217,113 @@ fn member_page() {
 }
 
 #[test]
+fn member_page_v2_parses_activities_and_offline_clears() {
+    use crate::platform::{ActivityKind, MemberActivity};
+
+    let p = MemberPage::from_raw(&json!({
+        "data": [
+            {
+                "id": "1",
+                "nickname": "gamer",
+                "online": true,
+                "game": {"id": 3, "name": "英雄联盟", "game_type": 0},
+                "music": {"software": "cloudmusic", "singer": "周杰伦", "music_name": "晴天"}
+            },
+            {
+                "id": "2",
+                "nickname": "designer",
+                "online": true,
+                "game": {"id": 9, "name": "Photoshop", "game_type": 6}
+            },
+            {
+                "id": "3",
+                "nickname": "listener",
+                "online": true,
+                "music": {"software": "spotify", "singer": "Aimer", "music_name": "Ref:rain"}
+            },
+            {
+                "id": "4",
+                "nickname": "offline",
+                "online": false,
+                "game": {"id": 3, "name": "英雄联盟", "game_type": 0}
+            }
+        ],
+        "user_count": 4,
+        "online_count": 3,
+        "offline_count": 1
+    }))
+    .unwrap();
+    assert_eq!((p.total, p.online, p.offline, p.items.len()), (4, 3, 1, 4));
+    assert_eq!(
+        p.items[0].activity,
+        Some(MemberActivity {
+            kind: ActivityKind::Game,
+            name: "英雄联盟".into(),
+            detail: String::new(),
+        })
+    );
+    assert_eq!(
+        p.items[1].activity,
+        Some(MemberActivity {
+            kind: ActivityKind::Application,
+            name: "Photoshop".into(),
+            detail: String::new(),
+        })
+    );
+    assert_eq!(
+        p.items[2].activity,
+        Some(MemberActivity {
+            kind: ActivityKind::Music,
+            name: "Ref:rain".into(),
+            detail: "Aimer".into(),
+        })
+    );
+    assert_eq!(p.items[3].activity, None);
+}
+
+#[test]
+fn member_page_v2_skips_hidden_game_and_falls_back_total() {
+    use crate::platform::{ActivityKind, MemberActivity};
+
+    let p = MemberPage::from_raw(&json!({
+        "data": [
+            {
+                "id": "1",
+                "nickname": "hidden-game-with-music",
+                "online": true,
+                "game": {"id": 3, "name": "英雄联盟", "game_type": 0, "hidden": true},
+                "music": {"software": "cloudmusic", "singer": "周杰伦", "music_name": "晴天"}
+            },
+            {
+                "id": "2",
+                "nickname": "hidden-game-only",
+                "online": true,
+                "game": {"id": 3, "name": "英雄联盟", "game_type": 0, "hidden": true}
+            }
+        ],
+        "online_count": 2,
+        "offline_count": 53
+    }))
+    .unwrap();
+    assert_eq!((p.total, p.online, p.offline, p.page_total), (55, 2, 53, 2));
+    assert_eq!(
+        p.items[0].activity,
+        Some(MemberActivity {
+            kind: ActivityKind::Music,
+            name: "晴天".into(),
+            detail: "周杰伦".into(),
+        })
+    );
+    assert_eq!(p.items[1].activity, None);
+
+    let items_only = MemberPage::from_raw(&json!({
+        "data": [{"id": "1", "online": true}, {"id": "2", "online": false}]
+    }))
+    .unwrap();
+    assert_eq!((items_only.total, items_only.page_total), (2, 1));
+}
+
+#[test]
 fn history_page() {
     let empty = History::from_raw(Value::Null, 50).unwrap();
     assert!(empty.end && empty.items.is_empty());

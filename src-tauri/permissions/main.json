@@ -115,7 +115,15 @@
           "hotkey_suspend",
           "hotkey_held",
           "theme_preferences",
-          "set_theme_mode"
+          "set_theme_mode",
+          "activity_prefs",
+          "set_activity_prefs",
+          "activity_status",
+          "activity_running_processes",
+          "activity_custom_games",
+          "activity_save_custom_game",
+          "activity_set_custom_game_hidden",
+          "activity_delete_custom_game"
         ]
       }
     }

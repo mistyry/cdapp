@@ -1,3 +1,4 @@
+mod activity;
 pub mod audio;
 #[cfg(test)]
 mod command_permissions;
@@ -121,6 +122,7 @@ pub fn run() {
                 storage::init(&app.path().app_config_dir()?, &data, &data);
             }
             theme::init(app.handle());
+            activity::init(app.handle());
             let slot = commands::VoiceSlot::from_prefs(&audio::store::load());
             commands::watch_denoise(app.handle(), &slot.denoise);
             app.manage(VoiceState(tokio::sync::Mutex::new(slot)));
@@ -179,6 +181,14 @@ pub fn run() {
             commands::storage_info,
             commands::theme_preferences,
             commands::set_theme_mode,
+            commands::activity_prefs,
+            commands::set_activity_prefs,
+            commands::activity_status,
+            commands::activity_running_processes,
+            commands::activity_custom_games,
+            commands::activity_save_custom_game,
+            commands::activity_set_custom_game_hidden,
+            commands::activity_delete_custom_game,
             commands::storage_relocate,
             commands::storage_switch,
             commands::account_state,
@@ -310,7 +320,9 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 #[cfg(desktop)]
                 hotkey::shutdown(app);
-                tauri::async_runtime::block_on(commands::stop_share(app));
+                tauri::async_runtime::block_on(async {
+                    tokio::join!(commands::stop_share(app), activity::shutdown(app));
+                });
             }
         });
 }

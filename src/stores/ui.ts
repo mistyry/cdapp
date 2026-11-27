@@ -32,7 +32,7 @@ const initial = () => ({
   drafts: {} as Record<string, string>,
   replies: {} as Record<string, Reply | undefined>,
   staged: {} as Record<string, Staged[]>,
-  settings: null as null | "account" | "voice" | "appearance" | "hotkey" | "storage",
+  settings: null as null | "account" | "activity" | "voice" | "appearance" | "hotkey" | "storage",
   showMembers: true,
   atBottom: true,
   collapsed: {} as Record<string, boolean>,

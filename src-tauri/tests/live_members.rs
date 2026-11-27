@@ -55,7 +55,7 @@ async fn members_and_view_permission() {
     for g in guilds.iter().take(8) {
         let id = g["id"].as_str().unwrap();
         let a = api.guild_access(id).await.unwrap();
-        let p = api.members(id, None, 1).await.unwrap();
+        let p = api.members(id, None, 1, None).await.unwrap();
         assert!(p.items.len() <= 50);
         println!(
             "成员 total {} online {} offline {}",
@@ -95,6 +95,9 @@ async fn members_and_view_permission() {
     }
     println!("抽样 {checked}，一致 {agree}，算得不可见文字频道 {hidden}");
     assert_eq!(checked, agree);
-    let e = api.members("0000000000000000", None, 1).await.unwrap_err();
+    let e = api
+        .members("0000000000000000", None, 1, None)
+        .await
+        .unwrap_err();
     println!("无效服务器：{:?}", e.kind());
 }

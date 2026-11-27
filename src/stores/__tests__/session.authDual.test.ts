@@ -302,15 +302,29 @@ test("boot 单端就绪且另一端网络失败时在 session.error 可见提示
   expect(session.error).toBe("KOOK 登录恢复失败：KOOK 断网");
 });
 
-test("双登状态下 KOOK expire 保留设置页状态", async () => {
+test("双登状态下 KOOK expire 保留设置页状态并在动态页补拉自定义列表", async () => {
   setOopzSession({ uid: "o1", pid: "1001", name: "oopzer", avatar: "" });
   setUi("settings", "account");
+  calls.length = 0;
   expire("会话已过期");
   expect(session.phase).toBe("ready");
   expect(session.me).toBeNull();
   expect(session.oopz?.uid).toBe("o1");
   expect(ui.settings).toBe("account");
   expect(session.error).toBe("KOOK 登录已失效：会话已过期");
+  expect(calls.some((c) => c.cmd === "activity_custom_games")).toBe(false);
+
+  setSession({
+    phase: "ready",
+    me: { id: "k2", name: "k2", online: true },
+    oopz: { uid: "o1", pid: "1001", name: "oopzer", avatar: "" },
+  });
+  setUi("settings", "activity");
+  calls.length = 0;
+  expire("会话已过期");
+  await flush();
+  expect(ui.settings).toBe("activity");
+  expect(calls.some((c) => c.cmd === "activity_custom_games")).toBe(true);
 });
 
 test("logoutOopz 仅在退出回登录页时重置语音状态，双登时不影响 KOOK 语音", async () => {

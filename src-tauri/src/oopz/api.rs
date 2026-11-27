@@ -1,4 +1,6 @@
 mod area;
+#[cfg(test)]
+mod area_tests;
 mod auth;
 mod cos;
 mod im;
@@ -33,7 +35,7 @@ pub(crate) struct RtcBinding {
 
 pub(crate) const DEFAULT_HOST: &str = "gateway.oopz.cn";
 const ALLOWED_HOSTS: &[&str] = &["gateway.oopz.cn", "gateway-n.oopz.cn"];
-const APP_VERSION_NUMBER: &str = "91507";
+pub(super) const APP_VERSION_NUMBER: &str = "91507";
 const CLIENT_VERSION: &str = "0.91.507";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -289,3 +289,41 @@ async fn wake_voice_slot_only_wakes_matching_platform() {
         s.leave().await;
     }
 }
+
+#[test]
+fn expire_invokes_on_kook_expired_after_unlock_and_reset_preserves_callback() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _g = crate::audio::denoise::TEST_LOCK.blocking_lock();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let state = Arc::new(Mutex::new(AppState {
+        token: Some("tok1".into()),
+        ..AppState::default()
+    }));
+    let state_cb = Arc::clone(&state);
+    let hits_cb = Arc::clone(&hits);
+    state.lock().unwrap().on_kook_expired = Some(Arc::new(move || {
+        let guard = state_cb.lock().unwrap();
+        assert!(guard.token.is_none());
+        hits_cb.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    {
+        let mut s = state.lock().unwrap();
+        reset(&mut s);
+        assert!(s.on_kook_expired.is_some());
+        s.token = Some("tok1".into());
+    }
+
+    assert!(!super::expire(&state, "wrong"));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    assert!(super::expire(&state, "tok1"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(state.lock().unwrap().on_kook_expired.is_some());
+
+    state.lock().unwrap().token = Some("tok2".into());
+    assert!(super::expire(&state, "tok2"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}

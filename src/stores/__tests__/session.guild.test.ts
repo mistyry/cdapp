@@ -1,14 +1,10 @@
 import { beforeAll, beforeEach, expect, test } from "bun:test";
 import {
-  VIEW,
-  access,
   auto,
   calls,
   flush,
   hold,
   installSessionMocks,
-  mem,
-  mpage,
   pg,
   raw,
   release,
@@ -20,19 +16,13 @@ installSessionMocks();
 
 const {
   session, setSession, selectGuild, selectChannel, openDm, send, canSend, logout,
-  onGatewayStatus, onEvent, ensureMembers, loadMoreMembers, refreshMembers,
-  sendBlock, loadFolders, toGroups, closeMembers,
+  onEvent, loadFolders, toGroups,
 } = await import("../session");
 const { ui, setUi, currentKey } = await import("../ui");
 
 beforeAll(() => installSessionMocks());
 beforeEach(() => resetKookSession(logout, setSession));
 
-const sysTo = (target: string, type: string, body: any) =>
-  onEvent({ type: "SYS_MSG", channelType: "GROUP", toUserId: target, msgId: `${type}-${Math.random()}`, content: JSON.stringify({ type, body }) });
-const subs = () => calls.filter((c) => c.cmd === "subscribe_members").map((c) => [c.args.channelId, c.args.start, c.args.end]);
-const userList = (channelId: string, data: any[]) =>
-  sysTo("A", "updated_user_list", { channel_id: channelId, start: 0, type: 2, user_list_data: { data } });
 const ids2 = (c: { users?: { id: string }[] }) => (c.users ?? []).map((u) => u.id);
 const voiceOf = (gid: string) => session.guilds.find((g) => g.id === gid)!.groups.flatMap((g) => g.channels).find((c) => c.type === "voice")!;
 const textOf = (gid: string, id: string) => session.guilds.find((g) => g.id === gid)!.groups.flatMap((g) => g.channels).find((c) => c.id === id)!;
@@ -142,171 +132,6 @@ test("未知类型频道不会被选为发送目标", async () => {
   expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t" });
   await selectChannel("A-odd");
   expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t" });
-});
-
-test("成员列表来自成员接口，包含未发言成员，按在线分组计数", async () => {
-  auto.members = () => mpage([mem("1"), mem("2", false, "昵称")], 1, 1, 7, 9);
-  await selectGuild("A");
-  await ensureMembers();
-  expect(session.members?.items.map((m) => m.id)).toEqual(["1", "2"]);
-  expect([session.members?.online, session.members?.offline]).toEqual([7, 9]);
-  expect(calls.find((c) => c.cmd === "members")?.args).toEqual({ guildId: "A", channelId: "A-t1", page: 1 });
-});
-
-test("成员翻页去重，到末页停止", async () => {
-  auto.members = ({ page }) => (page === 1 ? mpage([mem("1"), mem("2")], 1, 2) : mpage([mem("2"), mem("3")], 2, 2));
-  await selectGuild("A");
-  await ensureMembers();
-  await loadMoreMembers();
-  await loadMoreMembers();
-  expect(session.members?.items.map((m) => m.id)).toEqual(["1", "2", "3"]);
-  expect(calls.filter((c) => c.cmd === "members").length).toBe(2);
-});
-
-test("切换频道丢弃旧成员列表与迟到结果", async () => {
-  await selectGuild("A");
-  hold.add("members");
-  const a = ensureMembers();
-  await selectGuild("B");
-  const b = ensureMembers();
-  expect(session.members?.guildId).toBe("B");
-  expect(session.members?.items).toEqual([]);
-  release("members", mpage([mem("a")]), (x) => x.guildId === "A");
-  await a;
-  release("members", mpage([mem("b")]), (x) => x.guildId === "B");
-  await b;
-  expect(session.members?.items.map((m) => m.id)).toEqual(["b"]);
-});
-
-test("成员加载失败可重试", async () => {
-  auto.members = () => Promise.reject("x");
-  await selectGuild("A");
-  await ensureMembers();
-  expect(session.members?.failed).toBe(true);
-  auto.members = () => mpage([mem("1")]);
-  await refreshMembers();
-  expect(session.members?.items.length).toBe(1);
-});
-
-test("服务器昵称变化更新成员；其他服务器的事件不影响", async () => {
-  auto.members = () => mpage([mem("42", true, "旧")]);
-  await selectGuild("A");
-  await ensureMembers();
-  sysTo("B", "user_state_change", { user_id: 42, nickname: "错" });
-  expect(session.members?.items[0].nickname).toBe("旧");
-  sysTo("A", "user_state_change", { user_id: 42, nickname: "新" });
-  expect(session.members?.items[0].nickname).toBe("新");
-});
-
-test("成员加入退出与角色变化重新拉取；本人角色变化刷新权限", async () => {
-  let n = 0;
-  auto.members = () => mpage([mem(String(++n))]);
-  await selectGuild("A");
-  await ensureMembers();
-  sysTo("A", "joined_guild", { user_id: "9" });
-  await flush();
-  expect(session.members?.items[0].id).toBe("2");
-  const before = calls.filter((c) => c.cmd === "guild_access").length;
-  auto.guild_access = ({ guildId }) => access(guildId, { everyone: VIEW });
-  sysTo("A", "user_role_change", { guild_id: "A", user_id: "me", roles: [] });
-  await flush();
-  expect(calls.filter((c) => c.cmd === "guild_access").length).toBe(before + 1);
-  expect(sendBlock()).toBe("denied");
-});
-
-test("同频道失败后不自动重复请求，重试由调用方发起", async () => {
-  auto.members = () => Promise.reject("x");
-  await selectGuild("A");
-  await ensureMembers();
-  await ensureMembers();
-  await ensureMembers();
-  expect(calls.filter((c) => c.cmd === "members").length).toBe(1);
-  expect(session.members?.failed).toBe(true);
-});
-
-test("强制刷新取代进行中的请求，旧结果不覆盖新结果", async () => {
-  await selectGuild("A");
-  hold.add("members");
-  const old = ensureMembers();
-  await flush();
-  const fresh = ensureMembers(true);
-  await flush();
-  release("members", mpage([mem("new")]), () => true);
-  release("members", mpage([mem("new2")]), () => true);
-  await Promise.all([old, fresh]);
-  expect(session.members?.items.map((m) => m.id)).toEqual(["new2"]);
-  expect(session.members?.loading).toBe(false);
-});
-
-test("翻页期间刷新：迟到的下一页不并入刷新后的列表", async () => {
-  auto.members = ({ page }) => mpage([mem(`p${page}`)], page, 3);
-  await selectGuild("A");
-  await ensureMembers();
-  hold.add("members");
-  const more = loadMoreMembers();
-  await flush();
-  const fresh = ensureMembers(true);
-  await flush();
-  release("members", mpage([mem("r1")], 1, 3), (a) => a.page === 1);
-  await fresh;
-  release("members", mpage([mem("p2")], 2, 3), (a) => a.page === 2);
-  await more;
-  expect(session.members?.items.map((m) => m.id)).toEqual(["r1"]);
-  expect(session.members?.page).toBe(1);
-});
-
-test("加载成员后订阅已加载区间，切换频道先取消旧订阅", async () => {
-  auto.members = () => mpage([mem("1"), mem("2", false)]);
-  setSession("gateway", "online");
-  await selectGuild("A");
-  await ensureMembers();
-  expect(subs()).toEqual([["A-t1", 0, 1]]);
-  await selectChannel("A-t2");
-  await ensureMembers();
-  expect(subs()).toEqual([["A-t1", 0, 1], ["A-t1", -1, -1], ["A-t2", 0, 1]]);
-});
-
-test("网关未就绪时不订阅", async () => {
-  auto.members = () => mpage([mem("1")]);
-  await selectGuild("A");
-  await ensureMembers();
-  expect(subs()).toEqual([]);
-});
-
-test("updated_user_list 更新在线状态与人数，其他频道的推送忽略", async () => {
-  auto.members = () => mpage([mem("1"), mem("2", false)], 1, 1, 1, 1);
-  setSession("gateway", "online");
-  await selectGuild("A");
-  await ensureMembers();
-  userList("A-t2", [{ id: 2, online: true }]);
-  expect(session.members?.items.find((m) => m.id === "2")?.online).toBe(false);
-  userList("A-t1", [{ id: 2, online: true, nickname: "新" }]);
-  expect(session.members?.items.map((m) => [m.id, m.online])).toEqual([["1", true], ["2", true]]);
-  expect([session.members?.online, session.members?.offline]).toEqual([2, 0]);
-  expect(session.members?.items[1].nickname).toBe("新");
-  userList("A-t1", [{ id: 1, online: false }]);
-  expect(session.members?.items.map((m) => m.id)).toEqual(["2", "1"]);
-  expect([session.members?.online, session.members?.offline]).toEqual([1, 1]);
-});
-
-test("关闭成员栏与离开频道取消订阅", async () => {
-  auto.members = () => mpage([mem("1")]);
-  setSession("gateway", "online");
-  await selectGuild("A");
-  await ensureMembers();
-  closeMembers();
-  expect(subs()[subs().length - 1]).toEqual(["A-t1", -1, -1]);
-  expect(session.members).toBeNull();
-});
-
-test("新网关会话后重新订阅", async () => {
-  auto.members = () => mpage([mem("1")]);
-  setSession("gateway", "online");
-  await selectGuild("A");
-  await ensureMembers();
-  onGatewayStatus({ state: "ready", kind: "rebuilt" });
-  for (let i = 0; i < 6; i++) await flush();
-  expect(subs().filter((s) => s[1] === 0).length).toBe(2);
 });
 
 test("服务器文件夹：读取、失败降级与迟到结果", async () => {

@@ -1,4 +1,4 @@
-import { api, type MemberDto, type Raw } from "../../lib/api";
+import { api, type MemberActivity, type MemberDto, type Raw } from "../../lib/api";
 import { ui } from "../ui";
 import { guildPlatform, platformGen, scopedPlatform, session, sessionUp, setSession, st } from "./state";
 
@@ -6,6 +6,8 @@ export const MEMBER_REFRESH_PAGES = 4;
 export const memberKey = (guildId: string, channelId: string) => `${guildId}/${channelId}`;
 
 let subscribed: string | null = null;
+let pageOffsets: number[] = [];
+
 export function subscribeMembers() {
   const m = session.members;
   const want = m && guildPlatform(m.guildId) === "kook" && sessionUp("kook") && m.items.length ? m.channelId : null;
@@ -24,8 +26,34 @@ export function subscribeMembers() {
 
 export function closeMembers() {
   memberSeq++;
+  pageOffsets = [];
   setSession("members", null);
   subscribeMembers();
+}
+
+function parseKookGame(g: unknown): MemberActivity | undefined {
+  if (!g || typeof g !== "object") return undefined;
+  const obj = g as Raw;
+  if (obj.hidden === true) return undefined;
+  const name = typeof obj.name === "string" ? obj.name.trim() : "";
+  if (!name) return undefined;
+  return {
+    kind: Number(obj.game_type) === 6 ? "application" : "game",
+    name,
+  };
+}
+
+function parseKookMusic(m: unknown): MemberActivity | undefined {
+  if (!m || typeof m !== "object") return undefined;
+  const obj = m as Raw;
+  const name = typeof obj.music_name === "string" ? obj.music_name.trim() : "";
+  if (!name) return undefined;
+  const detail = typeof obj.singer === "string" ? obj.singer.trim() : "";
+  return detail ? { kind: "music", name, detail } : { kind: "music", name };
+}
+
+export function parseKookActivity(r: Raw): MemberActivity | undefined {
+  return parseKookGame(r.game) ?? parseKookMusic(r.music);
 }
 
 export function memberPatch(r: Raw): Partial<MemberDto> {
@@ -36,6 +64,7 @@ export function memberPatch(r: Raw): Partial<MemberDto> {
   if (typeof r.avatar === "string") p.avatar = r.avatar;
   if (typeof r.color === "number") p.color = r.color;
   if (Array.isArray(r.roles)) p.roles = r.roles.map(Number);
+  p.activity = r.online === false ? undefined : parseKookActivity(r);
   return p;
 }
 
@@ -66,39 +95,89 @@ export function ensureMembers(force = false): Promise<void> {
   const key = memberKey(t.guildId, t.channelId);
   const cur = session.members;
   if (!force && cur?.key === key) return Promise.resolve();
-  if (cur?.key !== key) memberSeq++;
-  if (cur?.key !== key) setSession("members", { key, guildId: t.guildId, channelId: t.channelId, items: [], page: 0, pageTotal: 1, total: 0, online: 0, offline: 0, loading: false, failed: false });
+  if (cur?.key !== key) {
+    memberSeq++;
+    pageOffsets = [];
+    setSession("members", { key, guildId: t.guildId, channelId: t.channelId, items: [], page: 0, pageTotal: 1, total: 0, online: 0, offline: 0, loading: false, failed: false });
+  }
   return refreshMembers();
 }
 
-export async function refreshMembers(): Promise<void> {
+export async function refreshMembers(silent = false): Promise<void> {
   const cur = session.members;
   if (!cur) return;
+  if (silent && cur.loading) return;
   const { key, guildId, channelId } = cur;
   const pages = Math.min(Math.max(cur.page, 1), MEMBER_REFRESH_PAGES);
   const platform = guildPlatform(guildId);
   const gen = platformGen(platform);
   const my = ++memberSeq;
   const stale = () => gen !== platformGen(platform) || my !== memberSeq || session.members?.key !== key;
-  setSession("members", { loading: true, failed: false });
+  if (!silent) setSession("members", { loading: true, failed: false });
   const items: MemberDto[] = [];
+  const nextOffsets: number[] = [];
   let last;
+  let completedHead = true;
   try {
     for (let p = 1; p <= pages; p++) {
       last = await api.members(guildId, channelId, p, scopedPlatform(platform));
       if (stale()) return;
       items.push(...last.items);
-      if (p >= last.pageTotal || !last.items.length) break;
+      nextOffsets.push(dedupeMembers(items).length);
+      if (!last.items.length) {
+        completedHead = false;
+        break;
+      }
+      if (p >= last.pageTotal) {
+        if (p < pages) completedHead = false;
+        break;
+      }
     }
   } catch {
     if (stale()) return;
-    setSession("members", { loading: false, failed: true });
+    if (!silent) setSession("members", { loading: false, failed: true });
     return;
   }
   if (!last) return;
+  const freshHead = dedupeMembers(items);
+  const fullHead = completedHead && nextOffsets.length === pages;
+  const latest = session.members;
+  const preserveTail =
+    fullHead && silent && latest && latest.key === key && latest.page > pages && last.pageTotal > pages;
+  let mergedItems = freshHead;
+  let nextPage: number;
+  if (preserveTail) {
+    const keepPage = Math.min(latest.page, last.pageTotal);
+    const seen = new Set(freshHead.map((m) => m.id));
+    mergedItems = [...freshHead];
+    const preservedOffsets: number[] = [];
+    let prev = pageOffsets[pages - 1] ?? latest.items.length;
+    for (let p = pages + 1; p <= keepPage; p++) {
+      const end = Math.max(prev, pageOffsets[p - 1] ?? latest.items.length);
+      for (const member of latest.items.slice(prev, end)) {
+        if (!seen.has(member.id)) {
+          seen.add(member.id);
+          mergedItems.push(member);
+        }
+      }
+      preservedOffsets.push(mergedItems.length);
+      prev = end;
+    }
+    nextPage = keepPage;
+    pageOffsets = [...nextOffsets, ...preservedOffsets];
+  } else {
+    nextPage = Math.max(1, Math.min(nextOffsets.length, Math.max(last.pageTotal, 1)));
+    pageOffsets = nextOffsets.slice(0, nextPage);
+  }
   setSession("members", {
-    items: dedupeMembers(items), page: Math.min(pages, Math.max(last.pageTotal, 1)), pageTotal: last.pageTotal,
-    total: last.total, online: last.online, offline: last.offline, loading: false, failed: false,
+    items: mergedItems,
+    page: nextPage,
+    pageTotal: Math.max(last.pageTotal, nextPage),
+    total: last.total,
+    online: last.online,
+    offline: last.offline,
+    loading: false,
+    failed: false,
   });
   subscribeMembers();
 }
@@ -121,9 +200,31 @@ export async function loadMoreMembers(): Promise<void> {
   try {
     const r = await api.members(guildId, channelId, next, scopedPlatform(platform));
     if (stale()) return;
-    setSession("members", (m) => m && {
-      ...m, items: dedupeMembers([...m.items, ...r.items]), page: r.items.length ? next : m.pageTotal,
-      pageTotal: r.pageTotal, total: r.total, online: r.online, offline: r.offline, loading: false,
+    const m = session.members;
+    if (!m) return;
+    const prevLen = m.items.length;
+    const merged = dedupeMembers([...m.items, ...r.items]);
+    const hasItems = r.items.length > 0;
+    const nextPage = hasItems ? next : m.page;
+    const nextPageTotal = hasItems ? Math.max(r.pageTotal, nextPage) : nextPage;
+    if (hasItems) {
+      const offsets = pageOffsets.slice(0, nextPage - 1);
+      while (offsets.length < nextPage - 1) offsets.push(prevLen);
+      offsets.push(merged.length);
+      pageOffsets = offsets;
+    } else {
+      const offsets = pageOffsets.slice(0, nextPage);
+      while (offsets.length < nextPage) offsets.push(merged.length);
+      pageOffsets = offsets;
+    }
+    setSession("members", {
+      items: merged,
+      page: nextPage,
+      pageTotal: nextPageTotal,
+      total: r.total,
+      online: r.online,
+      offline: r.offline,
+      loading: false,
     });
     subscribeMembers();
   } catch {
@@ -136,11 +237,31 @@ export function patchMember(guildId: string, userId: string, patch: Raw) {
   if (!m || m.guildId !== guildId) return;
   const i = m.items.findIndex((x) => x.id === userId);
   if (i < 0) return;
+  const cur = m.items[i];
+  const nextOnline = typeof patch.online === "boolean" ? patch.online : cur.online;
   const p: Partial<MemberDto> = {};
   if (typeof patch.nickname === "string") p.nickname = patch.nickname;
   if (typeof patch.username === "string") p.username = patch.username;
   if (typeof patch.avatar === "string") p.avatar = patch.avatar;
   if (typeof patch.online === "boolean") p.online = patch.online;
+  const hasGame = "game" in patch;
+  const hasMusic = "music" in patch;
+  if (!nextOnline) {
+    if (typeof patch.online === "boolean" || hasGame || hasMusic) p.activity = undefined;
+  } else if (hasGame && hasMusic) {
+    p.activity = parseKookActivity(patch);
+  } else if (hasGame) {
+    const nextGame = parseKookGame(patch.game);
+    if (nextGame) p.activity = nextGame;
+    else if (cur.activity?.kind !== "music") p.activity = undefined;
+  } else if (hasMusic) {
+    const nextMusic = parseKookMusic(patch.music);
+    if (nextMusic) {
+      if (cur.activity?.kind !== "game" && cur.activity?.kind !== "application") p.activity = nextMusic;
+    } else if (cur.activity?.kind === "music") {
+      p.activity = undefined;
+    }
+  }
   if (Array.isArray(patch.roles)) p.roles = patch.roles.map(Number);
   if (typeof patch.color === "number") p.color = patch.color;
   setSession("members", "items", i, p);

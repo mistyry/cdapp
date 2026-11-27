@@ -154,4 +154,57 @@ impl OopzApi {
         )
         .await
     }
+
+    pub(crate) async fn general_settings(&self) -> AppResult<Value> {
+        let target = format!(
+            "/general/v3/settings?oopzChannel=Web&versionNo={}",
+            super::APP_VERSION_NUMBER
+        );
+        self.send_json(Method::GET, &target, None).await
+    }
+
+    pub(crate) async fn public_cdn_json(&self, raw_url: &str) -> AppResult<Value> {
+        let parsed = validate_public_cdn_url(raw_url)?;
+        let bytes = self
+            .http
+            .get(parsed)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub(crate) async fn save_playing_state(
+        &self,
+        playing_state: &str,
+        game_id: Option<i64>,
+        music_state: &str,
+        song_state: &str,
+        display: &str,
+    ) -> AppResult<()> {
+        let truncated_song: String = song_state.chars().take(30).collect();
+        let body = serde_json::to_string(&json!({
+            "playingState": playing_state,
+            "selectorId": Value::Null,
+            "gameId": game_id,
+            "musicState": music_state,
+            "songState": truncated_song,
+            "display": display,
+        }))?;
+        self.send_json(Method::POST, "/person/v1/playingState/save", Some(&body))
+            .await
+            .map(drop)
+    }
+}
+
+pub(super) fn validate_public_cdn_url(raw_url: &str) -> AppResult<url::Url> {
+    let parsed = url::Url::parse(raw_url)
+        .map_err(|_| crate::error::AppError::Format("配置链接无效".into()))?;
+    let host = parsed.host_str().unwrap_or_default();
+    if parsed.scheme() != "https" || (host != "oopz.cn" && !host.ends_with(".oopz.cn")) {
+        return Err(crate::error::AppError::Other("不支持的配置域名".into()));
+    }
+    Ok(parsed)
 }

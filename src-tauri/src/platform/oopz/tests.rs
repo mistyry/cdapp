@@ -468,3 +468,42 @@ fn oopz_folder_change_payload_preserves_talkroom_and_computes_group_diffs() {
         }]
     );
 }
+
+#[test]
+fn oopz_member_activity_parses_known_display_types() {
+    use super::super::{ActivityKind, MemberActivity};
+    use super::guild::oopz_member_activity;
+
+    assert_eq!(
+        oopz_member_activity(&json!({"displayType": "GAME", "playingState": "英雄联盟"})),
+        Some(MemberActivity {
+            kind: ActivityKind::Game,
+            name: "英雄联盟".into(),
+            detail: String::new(),
+        })
+    );
+    assert_eq!(
+        oopz_member_activity(&json!({"displayType": "MUSIC", "playingState": "夜曲"})),
+        Some(MemberActivity {
+            kind: ActivityKind::Music,
+            name: "夜曲".into(),
+            detail: String::new(),
+        })
+    );
+    assert_eq!(
+        oopz_member_activity(&json!({"displayType": "TALK_ROOM", "playingState": "开黑房"})),
+        Some(MemberActivity {
+            kind: ActivityKind::TalkRoom,
+            name: "开黑房".into(),
+            detail: String::new(),
+        })
+    );
+    assert_eq!(
+        oopz_member_activity(&json!({"displayType": "GAME", "playingState": "   "})),
+        None
+    );
+    assert_eq!(
+        oopz_member_activity(&json!({"displayType": "UNKNOWN", "playingState": "abc"})),
+        None
+    );
+}

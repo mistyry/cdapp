@@ -1,5 +1,6 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import CircleDot from "lucide-solid/icons/circle-dot";
+import Gamepad2 from "lucide-solid/icons/gamepad-2";
 import HardDrive from "lucide-solid/icons/hard-drive";
 import Headphones from "lucide-solid/icons/headphones";
 import Keyboard from "lucide-solid/icons/keyboard";
@@ -14,15 +15,17 @@ import { DENOISE_MODES, applyDenoise, agoraFallback, mic, denoise, denoiseMode, 
 import Avatar from "../common/Avatar";
 import Modal from "../common/Modal";
 import { effects, setEffectVolume } from "../../stores/effects";
+import ActivitySettings from "./ActivitySettings";
 import StorageSettings from "./StorageSettings";
 import HotkeySettings from "./HotkeySettings";
 import { Note, Row, Section, Select, Slider, Switch } from "./parts";
 import type { DenoiseMode } from "../../lib/api";
 import { setThemeMode, themeError, themeMode, type ThemeMode } from "../../stores/theme";
 
-type Page = "account" | "voice" | "appearance" | "hotkey" | "storage";
+type Page = "account" | "activity" | "voice" | "appearance" | "hotkey" | "storage";
 const PAGES: { id: Page; name: string; group: string; icon: () => JSX.Element }[] = [
   { id: "account", name: "账号设置", group: "个人设置", icon: () => <User size={18} /> },
+  { id: "activity", name: "动态", group: "个人设置", icon: () => <Gamepad2 size={18} /> },
   { id: "voice", name: "语音设置", group: "个人设置", icon: () => <Mic size={18} /> },
   { id: "appearance", name: "外观", group: "应用设置", icon: () => <Palette size={18} /> },
   { id: "hotkey", name: "快捷键", group: "应用设置", icon: () => <Keyboard size={18} /> },
@@ -125,8 +128,8 @@ export default function Settings() {
               <kbd>Esc</kbd>
             </button>
           </header>
-          <p class="st-identity">cdapp 非官方 KOOK 与 OOPZ 客户端</p>
           <Show when={ui.settings === "account"}><AccountSettings /></Show>
+          <Show when={ui.settings === "activity"}><ActivitySettings /></Show>
           <Show when={ui.settings === "voice"}><VoiceSettings /></Show>
           <Show when={ui.settings === "appearance"}><AppearanceSettings /></Show>
           <Show when={ui.settings === "hotkey"}><HotkeySettings /></Show>

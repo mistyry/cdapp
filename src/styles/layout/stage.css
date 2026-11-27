@@ -181,6 +181,6 @@ button.quote:hover { background: var(--c-fill); }
 .member { display: flex; align-items: center; margin: 0 4px 2px 12px; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
 .member:hover { background: var(--c-hover); }
 .member.offline { opacity: .4; }
-.member .info { margin-left: 8px; min-width: 0; }
+.member .info { flex: 1; margin-left: 8px; min-width: 0; }
 .member .nm { font-size: 14px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.member .act { font-size: 12px; line-height: 15.6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member .act { font-size: 12px; line-height: 15.6px; color: var(--c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

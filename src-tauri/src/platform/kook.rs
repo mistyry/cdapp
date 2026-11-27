@@ -156,8 +156,10 @@ impl PlatformBackend for KookBackend {
     ) -> AppResult<MemberPage> {
         let gid = guild_id.to_owned();
         let cid = channel_id.map(str::to_owned);
+        let session = lock(state)?.session_id.clone();
         with_api_mutex(state, move |a| async move {
-            a.members(&gid, cid.as_deref(), page).await
+            a.members(&gid, cid.as_deref(), page, session.as_deref())
+                .await
         })
         .await
     }
@@ -493,6 +495,7 @@ impl PlatformBackend for KookBackend {
                         if !set_session(&app, &token, generation, Some(session_id)) {
                             return;
                         }
+                        crate::activity::wake(&app);
                         if kind != ReadyKind::New {
                             wake_voice(&app, Platform::Kook);
                         }
@@ -529,6 +532,7 @@ impl PlatformBackend for KookBackend {
                             return;
                         }
                         stop_voice_for(&app, Some(Platform::Kook));
+                        crate::activity::wake(&app);
                         emit_session_expired(&app, Platform::Kook, message)
                     }
                 };

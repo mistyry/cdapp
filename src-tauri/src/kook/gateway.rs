@@ -8,6 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, sleep_until, timeout};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::error::{AppError, AppResult};
@@ -84,6 +86,19 @@ fn fmt_dur(d: Option<Duration>) -> String {
 
 fn redact(url: &str) -> &str {
     url.split('?').next().unwrap_or(url)
+}
+
+fn gateway_request(url: &str) -> AppResult<tungstenite::http::Request<()>> {
+    let mut req = url
+        .into_client_request()
+        .map_err(|e| AppError::Other(format!("网关地址无效：{e}")))?;
+    req.headers_mut().insert(
+        header::USER_AGENT,
+        HeaderValue::from_static(super::USER_AGENT),
+    );
+    req.headers_mut()
+        .insert(header::ORIGIN, HeaderValue::from_static(super::BASE));
+    Ok(req)
 }
 
 async fn until(t: Option<Instant>) {
@@ -251,12 +266,8 @@ where
         if resuming { "（续传）" } else { "" }
     );
     let started = Instant::now();
-    let ws = match timeout(
-        cfg.connect_timeout,
-        tokio_tungstenite::connect_async(url.as_str()),
-    )
-    .await
-    {
+    let req = gateway_request(&url)?;
+    let ws = match timeout(cfg.connect_timeout, tokio_tungstenite::connect_async(req)).await {
         Err(_) => return Err(AppError::Other("连接网关超时".into())),
         Ok(Err(e)) => {
             if matches!(e, tungstenite::Error::Http(_)) && resuming {
@@ -439,5 +450,28 @@ async fn pump<F: FnMut(GatewayEvent)>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_request_sets_kook_electron_ua_and_origin() {
+        let req = gateway_request("wss://gateway.kookapp.cn/gateway?compress=1").unwrap();
+        let ua = req
+            .headers()
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(ua.contains("KOOK/"), "ua={ua}");
+        assert!(ua.contains("Electron/"), "ua={ua}");
+        assert_eq!(
+            req.headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://www.kookapp.cn")
+        );
     }
 }

@@ -9,6 +9,7 @@ use crate::error::AppError;
 use crate::voice::VoiceSession;
 
 mod account;
+mod activity;
 mod dm;
 mod gateway;
 mod guild;
@@ -27,6 +28,7 @@ mod upload;
 mod voice;
 
 pub(crate) use account::*;
+pub use activity::*;
 pub use dm::*;
 pub use gateway::*;
 pub use guild::*;
@@ -58,6 +60,7 @@ pub struct AppState {
     pub oopz_gateway_stop: Option<watch::Sender<bool>>,
     pub oopz_gateway_wake: Option<std::sync::Arc<tokio::sync::Notify>>,
     pub oopz_gateway_gen: u64,
+    pub on_kook_expired: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub active_platform: Option<crate::platform::Platform>,
 }
 

@@ -107,6 +107,24 @@ pub struct GuildAccess {
     pub default_channel_id: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Game,
+    Application,
+    Music,
+    TalkRoom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberActivity {
+    pub kind: ActivityKind,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
@@ -123,6 +141,8 @@ pub struct Member {
     pub pid: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub common_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<MemberActivity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -39,6 +39,7 @@ pub(crate) fn reset(s: &mut AppState) {
     let oopz_gateway_stop = s.oopz_gateway_stop.take();
     let oopz_gateway_wake = s.oopz_gateway_wake.take();
     let oopz_gateway_gen = s.oopz_gateway_gen;
+    let on_kook_expired = s.on_kook_expired.clone();
     let active_platform = oopz.as_ref().map(|_| crate::platform::Platform::Oopz);
     *s = AppState {
         gateway_gen: s.gateway_gen,
@@ -49,6 +50,7 @@ pub(crate) fn reset(s: &mut AppState) {
         oopz_gateway_stop,
         oopz_gateway_wake,
         oopz_gateway_gen,
+        on_kook_expired,
         active_platform,
         ..AppState::default()
     };
@@ -56,15 +58,22 @@ pub(crate) fn reset(s: &mut AppState) {
 }
 
 pub(crate) fn expire(state: &Mutex<AppState>, token: &str) -> bool {
-    let Ok(mut s) = state.lock() else {
-        return false;
+    let on_expired = {
+        let Ok(mut s) = state.lock() else {
+            return false;
+        };
+        if token.is_empty() || s.token.as_deref() != Some(token) {
+            return false;
+        }
+        let cb = s.on_kook_expired.clone();
+        reset(&mut s);
+        if let Err(e) = auth::clear_token() {
+            log::warn!("清除凭据失败：{e}");
+        }
+        cb
     };
-    if token.is_empty() || s.token.as_deref() != Some(token) {
-        return false;
-    }
-    reset(&mut s);
-    if let Err(e) = auth::clear_token() {
-        log::warn!("清除凭据失败：{e}");
+    if let Some(cb) = on_expired {
+        cb();
     }
     true
 }

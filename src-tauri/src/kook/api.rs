@@ -20,12 +20,22 @@ pub use self::message::{HISTORY_PAGE, UPLOAD_LIMIT, check_upload, msg_type};
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
+    base: String,
     token: Option<String>,
 }
 
 #[allow(clippy::missing_errors_doc)]
 impl Api {
     pub fn new(token: Option<String>) -> AppResult<Self> {
+        Self::build(BASE.to_owned(), token)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_base_url_for_test(base: String, token: Option<String>) -> AppResult<Self> {
+        Self::build(base, token)
+    }
+
+    fn build(base: String, token: Option<String>) -> AppResult<Self> {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh-CN"));
         headers.insert("x-client-version", HeaderValue::from_static(CLIENT_VERSION));
@@ -42,13 +52,14 @@ impl Api {
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(15))
             .build()?;
-        Ok(Self { http, token })
+        Ok(Self { http, base, token })
     }
 
     #[must_use]
     pub fn with_token(&self, token: Option<String>) -> Self {
         Self {
             http: self.http.clone(),
+            base: self.base.clone(),
             token,
         }
     }
@@ -59,7 +70,7 @@ impl Api {
     }
 
     pub(super) fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        let req = self.http.request(method, format!("{BASE}{path}"));
+        let req = self.http.request(method, format!("{}{path}", self.base));
         match &self.token {
             Some(t) => req.header(header::AUTHORIZATION, t),
             None => req,
@@ -182,6 +193,28 @@ impl Api {
         .await
     }
 
+    pub(super) async fn patch_with_session(&self, path: &str, session: &str) -> AppResult<Value> {
+        Self::send(
+            self.request(Method::PATCH, path)
+                .header("x-client-sessionid", session),
+        )
+        .await
+    }
+
+    pub(super) async fn post_with_session<B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &B,
+        session: &str,
+    ) -> AppResult<Value> {
+        Self::send(
+            self.request(Method::POST, path)
+                .header("x-client-sessionid", session)
+                .json(body),
+        )
+        .await
+    }
+
     pub async fn get_as<T: DeserializeOwned, Q: Serialize + ?Sized>(
         &self,
         path: &str,
@@ -226,16 +259,29 @@ pub(super) fn unwrap(body: Value) -> AppResult<Value> {
             return Err(unauthorized(&body));
         }
         if code != 0 {
-            let message = map
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+            let message = extract_error_message(map.get("message"));
             return Err(AppError::Api { code, message });
         }
         return Ok(map.get("data").cloned().unwrap_or(Value::Null));
     }
     Ok(body)
+}
+
+fn extract_error_message(val: Option<&Value>) -> String {
+    match val {
+        Some(Value::String(s)) => s.trim().to_owned(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|item| extract_error_message(Some(item)))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default(),
+        Some(Value::Object(map)) => map
+            .values()
+            .map(|item| extract_error_message(Some(item)))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
 }
 
 pub(super) fn client_error(bytes: &[u8]) -> Option<AppError> {
@@ -247,11 +293,7 @@ pub(super) fn client_error(bytes: &[u8]) -> Option<AppError> {
     if code == 401 {
         return Some(unauthorized(&body));
     }
-    let message = body
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let message = extract_error_message(body.get("message"));
     Some(AppError::Api { code, message })
 }
 

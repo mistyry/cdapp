@@ -62,6 +62,7 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
                 if !current() {
                     return;
                 }
+                crate::activity::wake(&app);
                 preload_official_stickers(&ready_api, &ready_cache);
                 if kind != ReadyKind::New {
                     wake_voice(&app, Platform::Oopz);
@@ -99,6 +100,7 @@ pub(super) fn start_gateway(app: AppHandle, state: &Mutex<AppState>) -> AppResul
                     return;
                 }
                 stop_voice_for(&app, Some(Platform::Oopz));
+                crate::activity::wake(&app);
                 emit_session_expired(&app, Platform::Oopz, message)
             }
         };

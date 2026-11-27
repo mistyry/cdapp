@@ -65,6 +65,32 @@ async function invokePlatform<T>(platform: Platform | undefined, cmd: string, ar
 export type ThemeMode = "light" | "dark" | "system";
 export type ThemeSnapshot = { mode: ThemeMode; revision: number };
 
+export type ActivityKind = "game" | "application" | "music" | "talk_room";
+export type MemberActivity = { kind: ActivityKind; name: string; detail?: string };
+export type ActivityPrefs = { enabled: boolean; detectGame: boolean; detectMusic: boolean };
+export type ActivityStatus = {
+  detectedGame: string | null;
+  detectedMusic: string | null;
+  kookPublished: string | null;
+  oopzPublished: string | null;
+};
+export type RunningAppCandidate = {
+  processName: string;
+  exeName: string;
+  suggestedName: string;
+  windowTitle: string;
+};
+export type CustomActivityItem = {
+  processName: string;
+  displayName: string;
+  hidden: boolean;
+  updatedAt: number;
+  running: boolean;
+  active: boolean;
+  kookId: number | null;
+  local: boolean;
+};
+
 export type InputDevice = { id: string; name: string; default: boolean };
 export type AudioPrefs = { input: string | null; output: string | null; gain: number; master: number; effectVolume: number; effectsOff: number[]; muted: boolean; deafened: boolean; denoise?: boolean; denoiseMode?: DenoiseMode; pushToTalk?: boolean };
 export type DenoiseMode = "agora" | "rnnoise";
@@ -86,6 +112,7 @@ export type LiveInfo = { resolution: number; frameRate: number; startTime: numbe
 export type MemberDto = {
   id: string; username: string; nickname: string; identifyNum: string; avatar: string;
   online: boolean; bot: boolean; roles: number[]; color: number; pid?: string; commonId?: string;
+  activity?: MemberActivity | null;
 };
 export type MemberPageDto = { items: MemberDto[]; page: number; pageTotal: number; total: number; online: number; offline: number };
 
@@ -165,6 +192,20 @@ export type GuildFolderInput = { id: string; name: string; color: number | null;
 export const api = {
   themePreferences: () => invoke<ThemeSnapshot>("theme_preferences"),
   setThemeMode: (mode: ThemeMode) => invoke<ThemeSnapshot>("set_theme_mode", { mode }),
+  activityPrefs: () => invoke<ActivityPrefs>("activity_prefs"),
+  setActivityPrefs: (prefs: ActivityPrefs) => invoke<ActivityPrefs>("set_activity_prefs", { prefs }),
+  activityStatus: () => invoke<ActivityStatus>("activity_status"),
+  activityRunningProcesses: () => invoke<RunningAppCandidate[]>("activity_running_processes"),
+  activityCustomGames: () => invoke<CustomActivityItem[]>("activity_custom_games"),
+  activitySaveCustomGame: (processName: string, displayName: string, preserveHidden?: boolean) =>
+    invoke<CustomActivityItem[]>(
+      "activity_save_custom_game",
+      withOptional({ processName, displayName }, { preserveHidden }),
+    ),
+  activitySetCustomGameHidden: (processName: string, hidden: boolean) =>
+    invoke<CustomActivityItem[]>("activity_set_custom_game_hidden", { processName, hidden }),
+  activityDeleteCustomGame: (processName: string) =>
+    invoke<CustomActivityItem[]>("activity_delete_custom_game", { processName }),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   storageRelocate: (path: string) => invoke<void>("storage_relocate", { path }),
   storageSwitch: (path: string | null) => invoke<void>("storage_switch", { path }),

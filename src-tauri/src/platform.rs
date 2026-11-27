@@ -12,10 +12,10 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 pub use types::{
-    Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser, EmojiItem,
-    EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, GuildFolderEntry, History, LiveInfo, Member,
-    MemberPage, MessageContext, MessageLocation, Overwrite, Page, ReadyKind, Role, UserOverwrite,
-    VoiceUser,
+    ActivityKind, Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser,
+    EmojiItem, EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, GuildFolderEntry, History,
+    LiveInfo, Member, MemberActivity, MemberPage, MessageContext, MessageLocation, Overwrite, Page,
+    ReadyKind, Role, UserOverwrite, VoiceUser,
 };
 
 use crate::commands::AppState;

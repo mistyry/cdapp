@@ -3,7 +3,9 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-use super::super::{Channel, ChannelUnread, EmojiSet, GuildAccess, Member, MemberPage};
+use super::super::{
+    ActivityKind, Channel, ChannelUnread, EmojiSet, GuildAccess, Member, MemberActivity, MemberPage,
+};
 use super::parse::{
     attach_voice_users, build_nickname_map, build_person_map, cache_person_map, int_field,
     parse_area_access, parse_area_channels, parse_subscribed_areas, str_field,
@@ -244,6 +246,8 @@ pub(super) async fn members(
         };
         let pid_val = person.map(|x| x.pid.clone()).unwrap_or_default();
         let cid_val = person.map(|x| x.common_id.clone()).unwrap_or_default();
+        let online = int_field(row, "online").unwrap_or(0) != 0;
+        let activity = online.then(|| oopz_member_activity(row)).flatten();
         items.push(Member {
             id: uid,
             username: person.map(|x| x.name.clone()).unwrap_or_default(),
@@ -254,12 +258,13 @@ pub(super) async fn members(
                 pid_val.clone()
             },
             avatar: person.map(|x| x.avatar.clone()).unwrap_or_default(),
-            online: int_field(row, "online").unwrap_or(0) != 0,
+            online,
             bot: false,
             roles,
             color: 0,
             pid: pid_val,
             common_id: cid_val,
+            activity,
         });
     }
     let total = int_field(&data, "totalCount")
@@ -275,6 +280,29 @@ pub(super) async fn members(
         total,
         online,
         offline,
+    })
+}
+
+pub(super) fn oopz_member_activity(row: &Value) -> Option<MemberActivity> {
+    let name = str_field(row, "playingState");
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let kind = match str_field(row, "displayType")
+        .trim()
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "GAME" => ActivityKind::Game,
+        "MUSIC" => ActivityKind::Music,
+        "TALK_ROOM" => ActivityKind::TalkRoom,
+        _ => return None,
+    };
+    Some(MemberActivity {
+        kind,
+        name: name.to_owned(),
+        detail: String::new(),
     })
 }
 

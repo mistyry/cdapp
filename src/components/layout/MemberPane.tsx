@@ -1,11 +1,26 @@
 import { createEffect, For, on, onCleanup, Show } from "solid-js";
-import type { MemberDto } from "../../lib/api";
+import type { MemberActivity, MemberDto } from "../../lib/api";
 import { closeMembers, ensureMembers, guildPlatform, openDmWith, loadMoreMembers, platformMeId, refreshMembers, session } from "../../stores/session";
 import { ui } from "../../stores/ui";
 import Avatar from "../common/Avatar";
 import { MemberSkeleton } from "../common/Skeleton";
 
 const hex = (c: number) => (c ? `#${c.toString(16).padStart(6, "0")}` : undefined);
+const OOPZ_REFRESH_MS = 60_000;
+
+function activityLabel(a: MemberActivity): string {
+  switch (a.kind) {
+    case "game": return `正在玩 ${a.name}`;
+    case "application": return `正在用 ${a.name}`;
+    case "music": return `正在听 ${a.name}`;
+    case "talk_room": return `语音房 ${a.name}`;
+  }
+}
+
+function activityTip(a: MemberActivity): string {
+  const base = activityLabel(a);
+  return a.kind === "music" && a.detail ? `${base} - ${a.detail}` : base;
+}
 
 function Row(p: { m: MemberDto }) {
   const user = () => ({ id: p.m.id, name: p.m.nickname || p.m.username || "未知用户", avatar: p.m.avatar || undefined, online: p.m.online });
@@ -19,6 +34,9 @@ function Row(p: { m: MemberDto }) {
       <Avatar user={user()} size={32} status />
       <div class="info">
         <div class="nm" style={{ color: hex(p.m.color) }}>{user().name}<Show when={p.m.bot}><span class="bot-tag">机器人</span></Show></div>
+        <Show when={p.m.online && p.m.activity}>
+          {(act) => <div class="act" data-tip={activityTip(act())}>{activityLabel(act())}</div>}
+        </Show>
       </div>
     </div>
   );
@@ -26,6 +44,14 @@ function Row(p: { m: MemberDto }) {
 
 export default function MemberPane() {
   createEffect(on(() => ui.target, () => void ensureMembers()));
+  createEffect(() => {
+    const t = ui.target;
+    if (t.kind !== "channel" || guildPlatform(t.guildId) !== "oopz") return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshMembers(true);
+    }, OOPZ_REFRESH_MS);
+    onCleanup(() => window.clearInterval(timer));
+  });
   onCleanup(closeMembers);
   const list = () => session.members;
   const online = () => list()?.items.filter((m) => m.online) ?? [];

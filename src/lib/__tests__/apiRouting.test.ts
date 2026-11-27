@@ -166,3 +166,28 @@ test("服务器排序、文件夹更新与跨平台索引命令透传参数并�
   expect(oopzHits).toEqual(["OOPZ 排序 401"]);
   expect(kookHits).toEqual(["KOOK 改名 401"]);
 });
+
+test("活动状态偏好与状态命令按约定命名透传参数", async () => {
+  const prefs = { enabled: true, detectGame: false, detectMusic: true };
+  await api.activityPrefs();
+  await api.setActivityPrefs(prefs);
+  await api.activityStatus();
+  await api.activityRunningProcesses();
+  await api.activityCustomGames();
+  await api.activitySaveCustomGame("code", "写代码");
+  await api.activitySaveCustomGame("code", "保持隐藏改名", true);
+  await api.activitySetCustomGameHidden("code", true);
+  await api.activityDeleteCustomGame("code");
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["activity_prefs", undefined],
+    ["set_activity_prefs", { prefs }],
+    ["activity_status", undefined],
+    ["activity_running_processes", undefined],
+    ["activity_custom_games", undefined],
+    ["activity_save_custom_game", { processName: "code", displayName: "写代码" }],
+    ["activity_save_custom_game", { processName: "code", displayName: "保持隐藏改名", preserveHidden: true }],
+    ["activity_set_custom_game_hidden", { processName: "code", hidden: true }],
+    ["activity_delete_custom_game", { processName: "code" }],
+  ]);
+});

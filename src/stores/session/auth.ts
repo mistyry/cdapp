@@ -1,6 +1,7 @@
 import { produce } from "solid-js/store";
 import { api, errorText, setOopzUnauthorizedHandler, setUnauthorizedHandler, type OopzProfile, type Raw } from "../../lib/api";
 import { forgetAccountCache } from "../../lib/accountState";
+import { clearActivityStatus, loadCustomGames } from "../activity";
 import { clearAgoraFallback, loadPeerVolumes, resetVoice, voice } from "../voice";
 import { loadShareAudio, resetShareAudio } from "../share";
 import { DM_VIEW, loadStageCollapsed, NONE, resetUi, setUi, ui } from "../ui";
@@ -260,6 +261,7 @@ function resetAllSessionStores(keepSettings = false) {
   resetUi(keepSettings);
   resetVoice();
   resetShareAudio();
+  clearActivityStatus();
   setSession({
     loadFailed: false,
     oopzLoadFailed: false,
@@ -306,6 +308,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
   }
   forgetAccountCache();
   dropSubscription();
+  clearActivityStatus("kook");
 
   const oopzGuilds = session.guilds.filter((g) => g.platform === "oopz");
   const oopzIds = new Set(oopzGuilds.map((g) => g.id));
@@ -362,6 +365,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
 function clearOopzData() {
   closeViewer();
   pauseActiveAudio();
+  clearActivityStatus(session.me ? "oopz" : undefined);
   resetPlatformGateway("oopz");
   st.oopzAccount++;
   oopzEnteredAccount = -1;
@@ -443,6 +447,7 @@ export async function logoutKook() {
   const keepSettings = stayReady && ui.settings !== null;
   resetKook(stayReady ? "ready" : "login", null, keepSettings);
   await api.logout().catch(report);
+  if (session.oopz) void loadCustomGames();
 }
 
 export async function logoutOopz() {
@@ -484,6 +489,7 @@ export function expire(message: string, gen = st.account) {
   resetKook(session.phase, notice, keepSettings);
   setSession("error", expiredNotice(message, "KOOK 登录已失效"));
   if (shouldLeaveKook) api.voiceLeave(hadOopz ? "kook" : undefined).catch(() => {});
+  if (hadOopz && keepSettings && ui.settings === "activity") void loadCustomGames();
 }
 setUnauthorizedHandler(expire, () => st.account);
 
