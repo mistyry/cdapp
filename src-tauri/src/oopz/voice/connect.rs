@@ -94,6 +94,10 @@ async fn resolve_initial_peers(
             let cid = val_str(p.get("userCommonId"));
             let name = val_str(p.get("name"));
             let avatar = val_str(p.get("avatar"));
+            let person_type = val_str(p.get("personType"));
+            let bot = p.get("isRobot").and_then(Value::as_bool).unwrap_or(false)
+                || person_type.eq_ignore_ascii_case("ROBOT");
+            let system = person_type.eq_ignore_ascii_case("SERVICE");
             if !uid.is_empty() {
                 ctx.cache.remember_person(CachedPerson {
                     uid,
@@ -101,6 +105,8 @@ async fn resolve_initial_peers(
                     common_id: cid,
                     name,
                     avatar,
+                    bot,
+                    system,
                 });
             }
         }
@@ -165,6 +171,13 @@ pub(super) async fn resolve_remote_uid(
             let cid = val_str(item.get("userCommonId"));
             let name = val_str(item.get("name"));
             let avatar = val_str(item.get("avatar"));
+            let person_type = val_str(item.get("personType"));
+            let bot = item
+                .get("isRobot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || person_type.eq_ignore_ascii_case("ROBOT");
+            let system = person_type.eq_ignore_ascii_case("SERVICE");
             if !uid.is_empty() {
                 let person = CachedPerson {
                     uid: uid.clone(),
@@ -172,6 +185,8 @@ pub(super) async fn resolve_remote_uid(
                     common_id: cid,
                     name: name.clone(),
                     avatar: avatar.clone(),
+                    bot,
+                    system,
                 };
                 ctx.cache.remember_person(person);
                 return (uid, name, avatar);

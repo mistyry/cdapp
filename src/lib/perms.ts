@@ -25,24 +25,110 @@ export type GuildAccess = {
 export type Overwrite = { roleId: number; allow: number; deny: number };
 export type UserOverwrite = { userId: string; allow: number; deny: number };
 
-const big = (n: number) => BigInt(Math.max(0, Math.trunc(n)));
-const or = (a: number, b: number) => Number(big(a) | big(b));
-const andNot = (a: number, b: number) => Number(big(a) & ~big(b));
+const TWO32 = 0x100000000;
+const norm = (n: number) => (n > 0 ? Math.trunc(n) : 0);
+
+function or(a: number, b: number): number {
+  if (a >= 0 && b >= 0 && a < TWO32 && b < TWO32) return (a | b) >>> 0;
+  const na = norm(a);
+  const nb = norm(b);
+  const lo = ((na >>> 0) | (nb >>> 0)) >>> 0;
+  const hi = (Math.floor(na / TWO32) | Math.floor(nb / TWO32)) >>> 0;
+  return hi * TWO32 + lo;
+}
+
+function andNot(a: number, b: number): number {
+  if (a >= 0 && b >= 0 && a < TWO32 && b < TWO32) return (a & ~b) >>> 0;
+  const na = norm(a);
+  const nb = norm(b);
+  const lo = ((na >>> 0) & ~(nb >>> 0)) >>> 0;
+  const hi = (Math.floor(na / TWO32) & ~Math.floor(nb / TWO32)) >>> 0;
+  return hi * TWO32 + lo;
+}
+
 export const bitOf = (n: number) => 2 ** n;
 
+export function has(p: number, bit: number): boolean {
+  if (p === ALL) return true;
+  if (p >= 0 && bit >= 0 && p < TWO32 && bit < TWO32) {
+    const b = bit >>> 0;
+    return ((p & b) >>> 0) === b;
+  }
+  const np = norm(p);
+  const nb = norm(bit);
+  const bLo = nb >>> 0;
+  if (((np >>> 0) & bLo) >>> 0 !== bLo) return false;
+  const bHi = Math.floor(nb / TWO32) >>> 0;
+  return ((Math.floor(np / TWO32) & bHi) >>> 0) === bHi;
+}
+
+type CachedAccess = {
+  master: boolean;
+  roles: Role[];
+  myRoles: number[];
+  base: number;
+  myRoleSet: Set<number>;
+};
+
+const accessCache = new WeakMap<GuildAccess, CachedAccess>();
+
+function cachedAccess(a: GuildAccess): CachedAccess {
+  const hit = accessCache.get(a);
+  if (hit && hit.master === a.master && hit.roles === a.roles && hit.myRoles === a.myRoles) {
+    return hit;
+  }
+  const myRoleSet = new Set(a.myRoles);
+  let base: number;
+  if (a.master) {
+    base = ALL;
+  } else {
+    const byId = new Map<number, number>();
+    for (let i = 0; i < a.roles.length; i++) byId.set(a.roles[i].id, a.roles[i].permissions);
+    let p = norm(byId.get(0) ?? 0);
+    for (let i = 0; i < a.myRoles.length; i++) p = or(p, byId.get(a.myRoles[i]) ?? 0);
+    base = has(p, Perm.ADMIN) ? ALL : p;
+  }
+  const entry: CachedAccess = { master: a.master, roles: a.roles, myRoles: a.myRoles, base, myRoleSet };
+  accessCache.set(a, entry);
+  return entry;
+}
+
 export function basePerms(a: GuildAccess): number {
-  if (a.master) return ALL;
-  const byId = new Map(a.roles.map((r) => [r.id, r.permissions]));
-  let p = byId.get(0) ?? 0;
-  for (const id of a.myRoles) p = or(p, byId.get(id) ?? 0);
-  return has(p, Perm.ADMIN) ? ALL : p;
+  return cachedAccess(a).base;
 }
 
 export function channelPerms(a: GuildAccess, meId: string, ow: Overwrite[] = [], uow: UserOverwrite[] = []): number {
-  return checkPerms(a, meId, ow, uow).perms;
+  const { base, myRoleSet } = cachedAccess(a);
+  if (base === ALL) return ALL;
+  let p = base;
+  let eAllow = 0;
+  let eDeny = 0;
+  let rAllow = 0;
+  let rDeny = 0;
+  for (let i = 0; i < ow.length; i++) {
+    const o = ow[i];
+    if (o.roleId === 0) {
+      eAllow = or(eAllow, o.allow);
+      eDeny = or(eDeny, o.deny);
+    } else if (myRoleSet.has(o.roleId)) {
+      rAllow = or(rAllow, o.allow);
+      rDeny = or(rDeny, o.deny);
+    }
+  }
+  if (eDeny || eAllow) p = or(andNot(p, eDeny), eAllow);
+  if (rDeny || rAllow) p = or(andNot(p, rDeny), rAllow);
+  let uAllow = 0;
+  let uDeny = 0;
+  for (let i = 0; i < uow.length; i++) {
+    const u = uow[i];
+    if (u.userId === meId) {
+      uAllow = or(uAllow, u.allow);
+      uDeny = or(uDeny, u.deny);
+    }
+  }
+  if (uDeny || uAllow) p = or(andNot(p, uDeny), uAllow);
+  return p;
 }
-
-export const has = (p: number, bit: number) => p === ALL || (big(p) & big(bit)) === big(bit);
 
 export const PERM_NAMES: Record<number, string> = {
   0: "管理员", 1: "管理服务器", 2: "查看管理日志", 3: "创建服务器邀请", 4: "管理邀请",
@@ -71,7 +157,7 @@ function listBits(p: number): PermCheck["bits"] {
 }
 
 export function checkPerms(a: GuildAccess, meId: string, ow: Overwrite[] = [], uow: UserOverwrite[] = []): PermCheck {
-  const base = basePerms(a);
+  const { base, myRoleSet } = cachedAccess(a);
   if (base === ALL) {
     const reason = a.master ? "master" : "admin";
     return { perms: ALL, all: true, reason, bits: listBits(ALL), steps: [{ layer: "base", allow: 0, deny: 0, result: ALL }] };
@@ -85,9 +171,8 @@ export function checkPerms(a: GuildAccess, meId: string, ow: Overwrite[] = [], u
   let allow = 0, deny = 0;
   for (const o of ow) if (o.roleId === 0) (allow = or(allow, o.allow), deny = or(deny, o.deny));
   apply("everyone", allow, deny);
-  const mine = new Set(a.myRoles);
   allow = 0; deny = 0;
-  for (const o of ow) if (o.roleId !== 0 && mine.has(o.roleId)) (allow = or(allow, o.allow), deny = or(deny, o.deny));
+  for (const o of ow) if (o.roleId !== 0 && myRoleSet.has(o.roleId)) (allow = or(allow, o.allow), deny = or(deny, o.deny));
   apply("roles", allow, deny);
   allow = 0; deny = 0;
   for (const u of uow) if (u.userId === meId) (allow = or(allow, u.allow), deny = or(deny, u.deny));

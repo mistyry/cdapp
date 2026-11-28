@@ -1,6 +1,7 @@
 import { api, MsgType, type DmChatDto, type Platform, type Raw } from "../../lib/api";
 import type { Message } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
+import { closeUserCard } from "../userCard";
 import { ui, setUi, DM_VIEW, currentChatCode } from "../ui";
 import { applyMessageExtras, parse, parseMsgType, plainContent, remember, stamp, toMessage, toQuote, toUser } from "./convert";
 import { firstSeen } from "./gateway";
@@ -27,7 +28,7 @@ export function upsertDms(list: DmChatDto[], refresh?: { pageTotal: number; plat
     else if (old && old.readAt > item.readAt && old.unread === 0 && item.latestAt <= old.readAt) next = { ...item, unread: 0, readAt: old.readAt };
     byCode.set(c.code, next);
     if (item.target.id) setSession("dmByUser", dmUserKey(item.target.id, p), item.code);
-    remember({ id: item.target.id, name: item.target.nickname || item.target.username || "未知用户", tag: item.target.identifyNum || undefined, avatar: item.target.avatar || undefined, online: item.target.online });
+    remember({ id: item.target.id, name: item.target.nickname || item.target.username || "未知用户", tag: item.target.identifyNum || undefined, avatar: item.target.avatar || undefined, online: item.target.online, mobileOnline: item.target.online && Boolean(item.target.mobileOnline) });
   }
   for (const [user, code] of Object.entries(session.dmByUser)) {
     if (!byCode.has(code)) setSession("dmByUser", user, undefined!);
@@ -107,6 +108,7 @@ export async function selectDm(code: string) {
   const p = dmPlatform(code);
   if (platformMeId(p)) void api.setActivePlatform(p).catch(() => {});
   const my = ++st.epoch;
+  closeUserCard();
   closeViewer();
   pauseActiveAudio();
   setUi({ view: DM_VIEW, target: { kind: "dm", chatId: code } });

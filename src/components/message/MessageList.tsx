@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, batch, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import ArrowDown from "lucide-solid/icons/arrow-down";
 import type { Focus, History, Message } from "../../stores/types";
 import { indexAt, prefix, visibleRange } from "../../lib/virtual";
@@ -137,33 +137,56 @@ export default function MessageList(p: Props) {
 
   createEffect(on(() => [p.history?.loading, p.history?.end, p.history?.newer, p.messages.length], () => queueMicrotask(() => (maybeOlder(), maybeNewer())), { defer: true }));
 
+  const entryHeight = (e: ResizeObserverEntry) =>
+    e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height;
+
   const observer = new ResizeObserver((entries) => {
     let changed = false;
+    let boxH: number | null = null;
     for (const e of entries) {
       const el = e.target as HTMLElement;
       if (el === box) {
-        setViewH(box.clientHeight);
-        if (atBottom()) toBottom();
-        else restore();
+        boxH = entryHeight(e);
         continue;
       }
       const id = el.dataset.id;
       if (!id || !el.isConnected) continue;
-      const h = el.getBoundingClientRect().height;
+      const h = entryHeight(e);
       if (h > 0 && heights.get(id) !== h) {
         heights.set(id, h);
         changed = true;
       }
     }
-    if (changed) setVersion((v) => v + 1);
+    if (changed) {
+      batch(() => {
+        setVersion((v) => v + 1);
+        if (boxH !== null) setViewH(boxH);
+      });
+    } else if (boxH !== null) {
+      batch(() => {
+        setViewH(boxH);
+        if (atBottom() && !fragment()) toBottom();
+        else restore();
+      });
+    }
   });
+  let mountRaf = 0;
   onMount(() => {
     setUi("atBottom", true);
-    setViewH(box.clientHeight);
     observer.observe(box);
-    toBottom();
+    mountRaf = requestAnimationFrame(() => {
+      mountRaf = 0;
+      if (!box.isConnected) return;
+      batch(() => {
+        if (viewH() === 0 && box.clientHeight > 0) setViewH(box.clientHeight);
+        if (atBottom() && !fragment()) toBottom();
+      });
+    });
   });
-  onCleanup(() => observer.disconnect());
+  onCleanup(() => {
+    if (mountRaf) cancelAnimationFrame(mountRaf);
+    observer.disconnect();
+  });
 
   const measure = (el: HTMLDivElement) => {
     observer.observe(el);

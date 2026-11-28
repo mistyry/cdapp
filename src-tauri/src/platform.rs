@@ -1,4 +1,5 @@
 mod kook;
+mod music;
 mod oopz;
 pub mod types;
 
@@ -15,7 +16,8 @@ pub use types::{
     ActivityKind, Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser,
     EmojiItem, EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, GuildFolderEntry, History,
     LiveInfo, Member, MemberActivity, MemberPage, MessageContext, MessageLocation, Overwrite, Page,
-    ReadyKind, Role, UserOverwrite, VoiceUser,
+    ReadyKind, Role, UserOverwrite, UserProfile, UserProfileActivity, UserProfileGuild,
+    UserProfileRole, VoiceUser,
 };
 
 use crate::commands::AppState;
@@ -127,6 +129,13 @@ pub(crate) trait PlatformBackend: Send + Sync {
         channel_id: Option<&str>,
         page: u32,
     ) -> AppResult<MemberPage>;
+
+    async fn user_profile(
+        &self,
+        state: &Mutex<AppState>,
+        user_id: &str,
+        guild_id: Option<&str>,
+    ) -> AppResult<UserProfile>;
 
     async fn subscribe_members(
         &self,
@@ -466,6 +475,10 @@ mod tests {
                 .await,
             Err(AppError::NotLoggedIn)
         ));
+        assert!(matches!(
+            b.user_profile(&state, "u1", Some("g1")).await,
+            Err(AppError::NotLoggedIn)
+        ));
         assert_eq!(b.item_sound_file(10148).await.unwrap(), None);
         assert_eq!(
             b.system_sound_file("user-join.mp3"),
@@ -543,6 +556,10 @@ mod tests {
                 }]
             )
             .await,
+            Err(AppError::NotLoggedIn)
+        ));
+        assert!(matches!(
+            b.user_profile(&state, "u1", Some("g1")).await,
             Err(AppError::NotLoggedIn)
         ));
         assert_eq!(

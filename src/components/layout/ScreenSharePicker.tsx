@@ -5,12 +5,16 @@ import X from "lucide-solid/icons/x";
 import type { ShareSource } from "../../lib/api";
 import { api } from "../../lib/api";
 import { defaultTierFor, frameRatesFor, loadSources, resolutionsFor, setShareAudio, share, shareAudio, sharing, startShare, updateShare } from "../../stores/share";
+import { closeUserCard } from "../../stores/userCard";
 import { voicePlatform } from "../../stores/voice";
 
 type Tab = "screen" | "window";
 
 const [open, setOpen] = createSignal(false);
-export const openSharePicker = () => setOpen(true);
+export const openSharePicker = () => {
+  closeUserCard(false);
+  setOpen(true);
+};
 
 function Thumb(props: { source: ShareSource }) {
   const [src] = createResource(() => api.shareThumbnail(props.source.kind, props.source.id).catch(() => null));

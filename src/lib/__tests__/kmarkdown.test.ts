@@ -207,4 +207,34 @@ test("短语内联模式去除块级、链接与剧透交互，并支持禁用�
     { t: "text", v: " " },
     { t: "text", v: "[贴纸]" },
   ]);
+  const multiLine = parsePhrase("第一行\n(emj)赞(emj)[100/a]\n第二行", { preserveLines: true }, names);
+  expect(multiLine).toEqual([
+    { t: "text", v: "第一行" },
+    { t: "text", v: "\n" },
+    { t: "emj", name: "赞", id: "100/a" },
+    { t: "text", v: "\n" },
+    { t: "text", v: "第二行" },
+  ]);
+  expect(parsePhrase("(spl)一行\n二行(spl)", { preserveLines: true }, names)).toEqual([
+    { t: "text", v: "一行\n二行" },
+  ]);
+  expect(parsePhrase("(spl)一行\n二行(spl)", undefined, names)).toEqual([
+    { t: "text", v: "一行 二行" },
+  ]);
+});
+
+test("剧透标签支持内部首尾空格并拒绝纯空白", () => {
+  expect(inline("(spl) soₒo... (spl)")).toEqual([
+    { t: "spl", c: [{ t: "text", v: " soₒo... " }] },
+  ]);
+  expect(inline("୨⋆(spl)𝓙𝓲𝓪(spl)⋆୧")).toEqual([
+    { t: "text", v: "୨⋆" },
+    { t: "spl", c: [{ t: "text", v: "𝓙𝓲𝓪" }] },
+    { t: "text", v: "⋆୧" },
+  ]);
+  expect(inline("(spl) (emj)赞(emj)[100/a] (spl)")).toEqual([
+    { t: "spl", c: [{ t: "text", v: " " }, { t: "emj", name: "赞", id: "100/a" }, { t: "text", v: " " }] },
+  ]);
+  expect(inline("(spl)   (spl)")).toEqual([{ t: "text", v: "(spl)   (spl)" }]);
+  expect(inline("(spl)(spl)")).toEqual([{ t: "text", v: "(spl)(spl)" }]);
 });

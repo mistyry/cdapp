@@ -77,6 +77,11 @@ impl Gate {
     }
 
     #[must_use]
+    pub fn access_of(&self, guild_id: &str) -> Option<GuildAccess> {
+        self.access.get(guild_id).cloned()
+    }
+
+    #[must_use]
     pub fn missing(&self, channel_id: &str) -> Option<Missing> {
         match self.channels.get(channel_id) {
             None => Some(Missing::Channel),

@@ -7,9 +7,10 @@ use super::super::{DmChat, DmPage, DmSent, DmUser, History, MessageContext};
 use super::hydrate::{
     MetaNeed, build_oopz_attachment, hydrate_message_rows, resolve_anchor, resolve_message_meta,
 };
-use super::parse::{build_person_map, cache_person_map, int_field, str_field};
+use super::parse::{build_person_map, cache_person_map, int_field, parse_person_flags, str_field};
 use crate::commands::{AppState, expire_oopz, oopz_api_and_cache, with_oopz};
 use crate::error::{AppError, AppResult};
+use crate::oopz::api::OopzApi;
 use crate::oopz::cache::{CachedMessage, CachedPerson, OopzCache};
 use crate::oopz::gateway::{
     extract_oopz_mention_uids, parse_oopz_image_markers, parse_oopz_sticker_markers,
@@ -96,13 +97,8 @@ pub(super) async fn conversations(state: &Mutex<AppState>) -> AppResult<Value> {
     Ok(Value::Array(list))
 }
 
-pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
-    let (api, cache, cred) = oopz_api_and_cache(state)?;
-    let res = api.dm_sessions().await;
-    if matches!(res, Err(AppError::Unauthorized(_))) {
-        expire_oopz(state, &cred.uid, &cred.signature);
-    }
-    let data = res?;
+pub(super) async fn fetch_oopz_dm_chats(api: &OopzApi, cache: &OopzCache) -> AppResult<DmPage> {
+    let data = api.dm_sessions().await?;
     let rows = data
         .get("sessions")
         .and_then(Value::as_array)
@@ -131,7 +127,7 @@ pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
         && let Ok(p) = api.person_infos(&missing_uids).await
     {
         let map = build_person_map(Some(p));
-        cache_person_map(&cache, &map, &HashMap::new());
+        cache_person_map(cache, &map, &HashMap::new());
     }
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
@@ -147,20 +143,28 @@ pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
         let unread = int_field(row, "unReadCount")
             .and_then(|n| u64::try_from(n).ok())
             .unwrap_or(0);
-        let preview = format_dm_preview(msg, &cache);
+        let preview = format_dm_preview(msg, cache);
+        let username = person
+            .as_ref()
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| uid.chars().take(8).collect(), str::to_owned);
+        let (nickname, identify_num, avatar, bot, system) = match person {
+            Some(p) => (p.name, p.pid, p.avatar, p.bot, p.system),
+            None => (String::new(), String::new(), String::new(), false, false),
+        };
         items.push(DmChat {
             code,
             target: DmUser {
-                id: uid.clone(),
-                username: person
-                    .as_ref()
-                    .map_or_else(|| uid.chars().take(8).collect(), |p| p.name.clone()),
-                nickname: person.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
-                identify_num: person.as_ref().map(|p| p.pid.clone()).unwrap_or_default(),
-                avatar: person.map(|p| p.avatar).unwrap_or_default(),
+                id: uid,
+                username,
+                nickname,
+                identify_num,
+                avatar,
                 online: true,
-                bot: false,
-                system: false,
+                mobile_online: false,
+                bot,
+                system,
             },
             preview,
             latest_at,
@@ -178,26 +182,34 @@ pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
     })
 }
 
-pub(super) async fn open_dm(state: &Mutex<AppState>, user_id: &str) -> AppResult<DmChat> {
-    let uid = user_id.to_owned();
+pub(super) async fn dm_chats(state: &Mutex<AppState>) -> AppResult<DmPage> {
     let (api, cache, cred) = oopz_api_and_cache(state)?;
-    let res = api.open_dm(&uid).await;
+    let res = fetch_oopz_dm_chats(&api, &cache).await;
     if matches!(res, Err(AppError::Unauthorized(_))) {
         expire_oopz(state, &cred.uid, &cred.signature);
     }
-    let data = res?;
+    res
+}
+
+pub(super) async fn open_oopz_dm(
+    api: &OopzApi,
+    cache: &OopzCache,
+    user_id: &str,
+) -> AppResult<DmChat> {
+    let data = api.open_dm(user_id).await?;
     let code = str_field(&data, "sessionId");
     if code.is_empty() {
         return Err(AppError::Format("创建 OOPZ 私信会话缺少 sessionId".into()));
     }
     let peer_uid = {
         let u = str_field(&data, "uid");
-        if u.is_empty() { uid } else { u }
+        if u.is_empty() { user_id.to_owned() } else { u }
     };
     cache.remember_dm_target(&code, &peer_uid);
     let name = str_field(&data, "name");
     let avatar = str_field(&data, "avatar");
     let pid = str_field(&data, "pid");
+    let (raw_bot, raw_system) = parse_person_flags(&data);
     if !name.is_empty() {
         cache.remember_person(CachedPerson {
             uid: peer_uid.clone(),
@@ -205,9 +217,23 @@ pub(super) async fn open_dm(state: &Mutex<AppState>, user_id: &str) -> AppResult
             common_id: pid.clone(),
             name: name.clone(),
             avatar: avatar.clone(),
+            bot: raw_bot,
+            system: raw_system,
+        });
+    } else if raw_bot || raw_system {
+        cache.remember_person_missing(CachedPerson {
+            uid: peer_uid.clone(),
+            pid: pid.clone(),
+            common_id: pid.clone(),
+            name: String::new(),
+            avatar: avatar.clone(),
+            bot: raw_bot,
+            system: raw_system,
         });
     }
     let cached = cache.person(&peer_uid);
+    let bot = raw_bot || cached.as_ref().is_some_and(|p| p.bot);
+    let system = raw_system || cached.as_ref().is_some_and(|p| p.system);
     Ok(DmChat {
         code,
         target: DmUser {
@@ -215,7 +241,9 @@ pub(super) async fn open_dm(state: &Mutex<AppState>, user_id: &str) -> AppResult
             username: if name.is_empty() {
                 cached
                     .as_ref()
-                    .map_or_else(|| peer_uid.chars().take(8).collect(), |p| p.name.clone())
+                    .map(|p| p.name.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| peer_uid.chars().take(8).collect(), str::to_owned)
             } else {
                 name.clone()
             },
@@ -231,14 +259,24 @@ pub(super) async fn open_dm(state: &Mutex<AppState>, user_id: &str) -> AppResult
                 avatar
             },
             online: true,
-            bot: false,
-            system: false,
+            mobile_online: false,
+            bot,
+            system,
         },
         preview: String::new(),
         latest_at: 0,
         read_at: 0,
         unread: 0,
     })
+}
+
+pub(super) async fn open_dm(state: &Mutex<AppState>, user_id: &str) -> AppResult<DmChat> {
+    let (api, cache, cred) = oopz_api_and_cache(state)?;
+    let res = open_oopz_dm(&api, &cache, user_id).await;
+    if matches!(res, Err(AppError::Unauthorized(_))) {
+        expire_oopz(state, &cred.uid, &cred.signature);
+    }
+    res
 }
 
 pub(super) async fn dm_messages(

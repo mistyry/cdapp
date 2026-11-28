@@ -21,7 +21,7 @@ fn dm_preview_renders_image_label_for_text_type_image_messages() {
         pid: "1".into(),
         common_id: "1".into(),
         name: "小千".into(),
-        avatar: String::new(),
+        ..CachedPerson::default()
     });
     assert_eq!(
         format_dm_preview(
@@ -225,7 +225,7 @@ async fn hydrate_message_rows_fetches_text_image_details_and_resolves_dm_peer() 
         pid: "100".into(),
         common_id: "100".into(),
         name: "Other".into(),
-        avatar: String::new(),
+        ..CachedPerson::default()
     });
     let raw_data = json!({
         "messages": [{

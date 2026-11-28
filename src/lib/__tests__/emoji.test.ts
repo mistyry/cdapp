@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   decodeReactionEmoji, emojiMarkup, fromCompact, gridMove, hasPrivateUse, insertText,
   isValidCustomEmojiId, oopzEmojiUrl, oopzPuaHex, oopzPuaName, parseRecent, pushRecent,
-  reactionOf, search, serialize, singleEmoji, tokenize, unavailable, type Pick,
+  reactionOf, search, serialize, singleEmoji, splitOopzPlain, tokenize, unavailable, type Pick,
 } from "../emoji";
 import { parse } from "../kmarkdown";
 
@@ -132,4 +132,15 @@ test("OOPZ 私用区表情码点识别、名称映射与单表情判定", () => 
   expect(singleEmoji("\u{103200}")).toBe(true);
   expect(singleEmoji("\u{103200}", { oopz: true })).toBe(true);
   expect(singleEmoji("\u{103200}", { oopz: false })).toBe(false);
+});
+
+test("OOPZ 纯文本简介仅拆出私用区表情，不解析 Markdown 与链接", () => {
+  expect(
+    splitOopzPlain("**粗** [微笑] (spl)秘(spl) https://a.com 😀\u{10320f}\r\n第二行\u{e001}"),
+  ).toEqual([
+    { t: "text", v: "**粗** [微笑] (spl)秘(spl) https://a.com 😀" },
+    { t: "oopz-emj", hex: "10320f", name: "狗头" },
+    { t: "text", v: "\n第二行[表情]" },
+  ]);
+  expect(splitOopzPlain("")).toEqual([]);
 });

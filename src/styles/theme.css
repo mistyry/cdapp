@@ -5,6 +5,8 @@
   --c-panel: #f7f8fa;
   --c-fill: rgba(46, 56, 77, 0.07);
   --c-hover: rgba(46, 56, 77, 0.045);
+  --c-fill-solid: color-mix(in srgb, rgb(46, 56, 77) 7%, var(--c-panel));
+  --c-hover-solid: color-mix(in srgb, rgb(46, 56, 77) 4.5%, var(--c-panel));
   --c-line: rgba(46, 56, 77, 0.09);
   --c-avatar: rgba(46, 56, 77, 0.09);
   --c-text: #2e303a;
@@ -53,6 +55,8 @@
   --c-panel: #222832;
   --c-fill: rgba(178, 196, 222, 0.1);
   --c-hover: rgba(178, 196, 222, 0.065);
+  --c-fill-solid: color-mix(in srgb, rgb(178, 196, 222) 10%, var(--c-panel));
+  --c-hover-solid: color-mix(in srgb, rgb(178, 196, 222) 6.5%, var(--c-panel));
   --c-line: rgba(178, 196, 222, 0.16);
   --c-avatar: rgba(178, 196, 222, 0.16);
   --c-text: #e5eaf2;

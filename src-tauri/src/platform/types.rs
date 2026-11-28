@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,8 @@ pub struct Member {
     pub identify_num: String,
     pub avatar: String,
     pub online: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mobile_online: bool,
     pub bot: bool,
     pub roles: Vec<i64>,
     pub color: u32,
@@ -143,6 +146,10 @@ pub struct Member {
     pub common_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<MemberActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hoist_role_id: Option<i64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hoist_role_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,6 +161,8 @@ pub struct MemberPage {
     pub total: u64,
     pub online: u64,
     pub offline: u64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_counts: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -169,6 +178,7 @@ pub struct History {
     pub end: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmUser {
@@ -178,6 +188,8 @@ pub struct DmUser {
     pub identify_num: String,
     pub avatar: String,
     pub online: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mobile_online: bool,
     pub bot: bool,
     pub system: bool,
 }
@@ -318,6 +330,90 @@ pub struct GuildFolderEntry {
     pub name: String,
     pub color: Option<u32>,
     pub guild_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfileActivity {
+    pub kind: ActivityKind,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub elapsed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfileRole {
+    pub id: i64,
+    pub name: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub color: u32,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfileGuild {
+    pub guild_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_guild: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_owner: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<UserProfileRole>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub role_ids: Vec<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined_at: Option<i64>,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub platform: super::Platform,
+    pub username: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nickname: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub identify_num: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub public_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub banner: String,
+    pub online: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mobile_online: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub system: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bio: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub region: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub joined_platform_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<UserProfileActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild: Option<UserProfileGuild>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

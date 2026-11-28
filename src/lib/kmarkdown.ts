@@ -273,14 +273,19 @@ export function inline(s: string, depth = 0, opts?: ParseOptions): Inline[] {
     for (const [tok, t] of PAIRS) {
       if (!s.startsWith(tok, i)) continue;
       const from = i + tok.length;
-      if (from >= s.length || /\s/.test(s[from]) || s.startsWith(tok, from)) {
+      const isSpl = tok === "(spl)";
+      if (from >= s.length || (!isSpl && /\s/.test(s[from])) || s.startsWith(tok, from)) {
         if (tok === "***") continue;
         break;
       }
       const j = find(tok, from);
       const body = j > from ? s.slice(from, j) : "";
       const relaxTrail = tok === "**" || tok === "***";
-      const trailOk = j > from && (!/\s/.test(s[j - 1]) || (relaxTrail && s[j - 1] !== "\n" && !body.includes("\n") && body.trim().length > 0));
+      const trailOk =
+        j > from &&
+        (isSpl
+          ? body.trim().length > 0
+          : !/\s/.test(s[j - 1]) || (relaxTrail && s[j - 1] !== "\n" && !body.includes("\n") && body.trim().length > 0));
       if (trailOk) {
         const inner = depth < MAX_DEPTH ? inline(body, depth + 1, opts) : [{ t: "text" as const, v: body }];
         if (t === "bi") push({ t: "b", c: [{ t: "i", c: inner }] });
@@ -411,12 +416,12 @@ export type PhraseInline =
   | { t: "emj"; name: string; id: string }
   | { t: "oopz-emj"; hex: string; name: string };
 
-function inlinePlain(nodes: Inline[], names?: Names): string {
+function inlinePlain(nodes: Inline[], names?: Names, preserveLines = false): string {
   let out = "";
   for (const n of nodes) {
     switch (n.t) {
       case "text": case "code": out += n.v; break;
-      case "br": out += " "; break;
+      case "br": out += preserveLines ? "\n" : " "; break;
       case "emj": out += n.name; break;
       case "oopz-emj": out += `[${n.name}]`; break;
       case "img": out += "[图片]"; break;
@@ -424,13 +429,13 @@ function inlinePlain(nodes: Inline[], names?: Names): string {
       case "met": case "rol": case "chn":
         out += names ? mentionLabel(n, names) : n.t === "chn" ? "#未知频道" : "@未知用户";
         break;
-      default: out += inlinePlain(n.c, names);
+      default: out += inlinePlain(n.c, names, preserveLines);
     }
   }
   return out;
 }
 
-function toPhrase(nodes: Inline[], names?: Names): PhraseInline[] {
+function toPhrase(nodes: Inline[], names?: Names, preserveLines = false): PhraseInline[] {
   const out: PhraseInline[] = [];
   for (const n of nodes) {
     switch (n.t) {
@@ -438,19 +443,19 @@ function toPhrase(nodes: Inline[], names?: Names): PhraseInline[] {
         out.push(n);
         break;
       case "br":
-        out.push({ t: "text", v: " " });
+        out.push({ t: "text", v: preserveLines ? "\n" : " " });
         break;
       case "b": case "i": case "s": case "u":
-        out.push({ t: n.t, c: toPhrase(n.c, names) });
+        out.push({ t: n.t, c: toPhrase(n.c, names, preserveLines) });
         break;
       case "font":
-        out.push({ t: "font", theme: n.theme, c: toPhrase(n.c, names) });
+        out.push({ t: "font", theme: n.theme, c: toPhrase(n.c, names, preserveLines) });
         break;
       case "link":
-        out.push(...toPhrase(n.c, names));
+        out.push(...toPhrase(n.c, names, preserveLines));
         break;
       case "spl":
-        out.push({ t: "text", v: inlinePlain(n.c, names) });
+        out.push({ t: "text", v: inlinePlain(n.c, names, preserveLines) });
         break;
       case "img":
         out.push({ t: "text", v: "[图片]" });
@@ -463,10 +468,14 @@ function toPhrase(nodes: Inline[], names?: Names): PhraseInline[] {
   return out;
 }
 
-export function parsePhrase(src: string, opts?: ParseOptions, names?: Names): PhraseInline[] {
+export function parsePhrase(
+  src: string,
+  opts?: ParseOptions & { preserveLines?: boolean },
+  names?: Names,
+): PhraseInline[] {
   const raw = String(src ?? "").replace(/\r\n?/g, "\n");
   const text = raw.length > MAX_PARSE ? raw.slice(0, MAX_PARSE) : raw;
-  const nodes = toPhrase(inline(text, 0, opts), names);
+  const nodes = toPhrase(inline(text, 0, opts), names, Boolean(opts?.preserveLines));
   if (raw.length > MAX_PARSE) nodes.push({ t: "text", v: raw.slice(MAX_PARSE) });
   return nodes;
 }

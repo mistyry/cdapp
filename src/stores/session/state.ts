@@ -1,3 +1,5 @@
+import { createMemo, createRoot } from "solid-js";
+import { isServer } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { errorText, type DmChatDto, type OopzProfile, type Platform } from "../../lib/api";
 import type { FolderDto } from "../../lib/guildFolders";
@@ -58,7 +60,36 @@ export const st = { account: 0, oopzAccount: 0, oopzLoadedUid: "", epoch: 0 };
 export const accountGen = () => st.account;
 export const platformGen = (p: Platform) => (p === "oopz" ? st.oopzAccount : st.account);
 
-export const guildPlatform = (guildId: string): Platform => session.guilds.find((g) => g.id === guildId)?.platform ?? "kook";
+export type ChannelEntry = { guildId: string; guild: Guild; channel: Channel };
+
+function buildGuildMap(): Map<string, Guild> {
+  const m = new Map<string, Guild>();
+  for (const g of session.guilds) {
+    if (!m.has(g.id)) m.set(g.id, g);
+  }
+  return m;
+}
+
+function buildChannelMap(): Map<string, ChannelEntry> {
+  const m = new Map<string, ChannelEntry>();
+  for (const g of session.guilds) {
+    for (const grp of g.groups) {
+      for (const c of grp.channels) {
+        if (!m.has(c.id)) m.set(c.id, { guildId: g.id, guild: g, channel: c });
+      }
+    }
+  }
+  return m;
+}
+
+const guildMap = isServer ? buildGuildMap : createRoot(() => createMemo(buildGuildMap));
+const channelMap = isServer ? buildChannelMap : createRoot(() => createMemo(buildChannelMap));
+
+export function guildById(guildId: string): Guild | undefined {
+  return guildMap().get(guildId);
+}
+
+export const guildPlatform = (guildId: string): Platform => guildById(guildId)?.platform ?? "kook";
 export const channelPlatform = (channelId: string): Platform => guildOfAny(channelId)?.platform ?? "kook";
 export const dualLoggedIn = () => Boolean(session.me && session.oopz);
 export const scopedPlatform = (p: Platform): Platform | undefined => (p === "oopz" || dualLoggedIn() ? p : undefined);
@@ -88,17 +119,17 @@ export const sessionUp = (p?: Platform) => {
 };
 
 export function guildOf(channelId: string) {
-  return session.guilds.find((g) => g.groups.some((grp) => grp.channels.some((c) => c.id === channelId && isChatChannel(g, c))));
+  const hit = channelMap().get(channelId);
+  return hit && isChatChannel(hit.guild, hit.channel) ? hit.guild : undefined;
 }
 
 export function channelById(channelId: string): { guildId: string; channel: Channel } | undefined {
-  for (const g of session.guilds)
-    for (const grp of g.groups) for (const c of grp.channels) if (c.id === channelId) return { guildId: g.id, channel: c };
-  return undefined;
+  const hit = channelMap().get(channelId);
+  return hit ? { guildId: hit.guildId, channel: hit.channel } : undefined;
 }
 
 export function guildOfAny(channelId: string) {
-  return session.guilds.find((g) => g.groups.some((grp) => grp.channels.some((c) => c.id === channelId)));
+  return channelMap().get(channelId)?.guild;
 }
 
 export const dmKey = (code: string) => `dm:${code}`;

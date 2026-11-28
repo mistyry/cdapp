@@ -3,9 +3,14 @@ use std::sync::Mutex;
 use serde_json::Value;
 use tauri::State;
 
-use super::{AppState, resolve_platform, resolve_platform_for_channel, resolve_platform_for_guild};
+use super::{
+    AppState, resolve_platform, resolve_platform_for_channel, resolve_platform_for_guild,
+    resolve_platform_for_user,
+};
 use crate::error::AppResult;
-use crate::platform::{Channel, EmojiSet, GuildAccess, GuildFolderEntry, MemberPage, Platform};
+use crate::platform::{
+    Channel, EmojiSet, GuildAccess, GuildFolderEntry, MemberPage, Platform, UserProfile,
+};
 
 #[tauri::command]
 pub async fn me(platform: Option<Platform>, state: State<'_, Mutex<AppState>>) -> AppResult<Value> {
@@ -111,6 +116,21 @@ pub async fn members(
     resolve_platform_for_guild(&state, &guild_id, platform)?
         .backend()
         .members(&state, &guild_id, channel_id.as_deref(), page)
+        .await
+}
+
+#[tauri::command]
+pub async fn user_profile(
+    user_id: String,
+    guild_id: Option<String>,
+    platform: Option<Platform>,
+    state: State<'_, Mutex<AppState>>,
+) -> AppResult<UserProfile> {
+    let uid = user_id.trim();
+    let gid = guild_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    resolve_platform_for_user(&state, uid, gid, platform)?
+        .backend()
+        .user_profile(&state, uid, gid)
         .await
 }
 

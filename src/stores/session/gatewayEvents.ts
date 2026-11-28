@@ -8,7 +8,7 @@ import { parseMsgType, plainContent, toLive, voiceUsers } from "./convert";
 import { dmPlatform, loadDms, noteDmRead } from "./dm";
 import { applyReaction, onUpdated, removeMessage } from "./edit";
 import { applyRemoteKookFolders } from "./folders";
-import { invalidateMembers, onUserList, patchMember } from "./members";
+import { invalidateMembers, onUserList, patchMember, refreshMembers } from "./members";
 import { refreshGuild, reloadChannels, visited } from "./nav";
 import { channelById, channelPlatform, dmKey, guildOf, guildOfAny, guildPlatform, platformMeId, session, setSession } from "./state";
 import { noteRead, noteUnread, windowActive } from "./unread";
@@ -96,8 +96,13 @@ export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
       onLiveStatus(body);
       break;
     case "updated_user_list": {
+      const cid = String(body.channel_id ?? "");
+      if (body.is_refresh) {
+        if (session.members?.channelId === cid) void refreshMembers(true);
+        break;
+      }
       const data = body.user_list_data?.data;
-      if (Array.isArray(data)) onUserList(String(body.channel_id ?? ""), data);
+      if (Array.isArray(data)) onUserList(cid, data, body.user_list_data);
       break;
     }
     case "move_to_channel": {

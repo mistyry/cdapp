@@ -1,4 +1,7 @@
 mod folders;
+mod profile;
+#[cfg(test)]
+mod profile_tests;
 
 use std::path::PathBuf;
 #[cfg(windows)]
@@ -12,7 +15,7 @@ use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
     EmojiSet, GatewayEvent, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage,
     MessageContext, MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, ReadyKind,
-    UploadProgress, VoiceStarter,
+    UploadProgress, UserProfile, VoiceStarter,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
@@ -162,6 +165,15 @@ impl PlatformBackend for KookBackend {
                 .await
         })
         .await
+    }
+
+    async fn user_profile(
+        &self,
+        state: &Mutex<AppState>,
+        user_id: &str,
+        guild_id: Option<&str>,
+    ) -> AppResult<UserProfile> {
+        profile::user_profile(state, user_id, guild_id).await
     }
 
     async fn subscribe_members(

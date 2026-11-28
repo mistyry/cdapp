@@ -20,6 +20,7 @@ import EmojiPicker from "./EmojiPicker";
 import { decodeReactionEmoji, hasPrivateUse, isValidCustomEmojiId, oopzEmojiUrl, oopzPuaHex, oopzPuaName, reactionOf } from "../../lib/emoji";
 import { extraOopzMediaOf, singleImageMeta } from "../../stores/mediaViewer";
 import { ui } from "../../stores/ui";
+import { anchorOf, openUserCard } from "../../stores/userCard";
 import { titleTop } from "../../stores/window";
 
 function ExtraOopzItem(p: { att: OopzAttachment; msgId: string; slot: string }) {
@@ -280,6 +281,34 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
     const name = isPlaceholderMsgName(p.msg) ? u?.name || p.msg.name || "未知用户" : p.msg.name || u?.name || "未知用户";
     return { id: p.msg.author, online: u?.online ?? false, color: u?.color, name, avatar: p.msg.avatar || u?.avatar };
   };
+  const msgPlatform = () =>
+    p.msg.platform ??
+    (ui.target.kind === "dm"
+      ? dmPlatform(ui.target.chatId)
+      : ui.target.kind === "channel"
+        ? guildPlatform(p.msg.guildId ?? ui.target.guildId)
+        : "kook");
+  const msgGuildId = () =>
+    ui.target.kind === "channel" ? (p.msg.guildId ?? ui.target.guildId) : undefined;
+  const openAuthorCard = (el: HTMLElement) => {
+    if (p.msg.system || !p.msg.author) return;
+    const a = author();
+    void openUserCard({
+      userId: a.id,
+      platform: msgPlatform(),
+      guildId: msgGuildId(),
+      anchor: anchorOf(el),
+      trigger: el,
+      seed: {
+        id: a.id,
+        displayName: a.name !== "未知用户" ? a.name : undefined,
+        avatar: a.avatar,
+        online: session.users[p.msg.author]?.online,
+        bot: p.msg.bot,
+        color: a.color,
+      },
+    });
+  };
   const plain = () => Boolean(p.msg.system) && ui.target.kind === "channel";
   const reply = () => {
     if (!currentKey()) return;
@@ -306,9 +335,20 @@ export default function MessageItem(p: { msg: Message; first: boolean }) {
             <span class="msg-system-mark" aria-hidden="true"><MessageSquare size={18} /></span>
           </Show>
         }>
-          <Avatar user={author()} />
+          <Show when={!p.msg.system && p.msg.author} fallback={<Avatar user={author()} />}>
+            <button type="button" class="msg-avatar-btn" aria-label={`查看 ${author().name} 的资料`} onClick={(e) => openAuthorCard(e.currentTarget)}>
+              <Avatar user={author()} />
+            </button>
+          </Show>
           <div class="msg-infos">
-            <span class="msg-name" style={{ color: author().color }}>{author().name}</span>
+            <Show
+              when={!p.msg.system && p.msg.author}
+              fallback={<span class="msg-name" style={{ color: author().color }}>{author().name}</span>}
+            >
+              <button type="button" class="msg-name msg-name-btn" style={{ color: author().color }} onClick={(e) => openAuthorCard(e.currentTarget)}>
+                {author().name}
+              </button>
+            </Show>
             <Show when={p.msg.bot}><span class="bot-tag">机器人</span></Show>
             <span class="msg-time">{p.msg.time}</span>
           </div>

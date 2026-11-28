@@ -111,6 +111,9 @@ body.guild-dragging .tip { display: none; }
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .avatar .status { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; border-radius: 50%;
   background: #6cbf00; border: 3px solid var(--c-app-solid); }
+.avatar .status.mobile { right: -2px; bottom: -2px; width: 14px; height: 16px; border-radius: 4px;
+  border: 0; background: var(--avatar-cutout, var(--c-panel)); color: #6cbf00; box-shadow: 0 0 0 1.5px var(--avatar-cutout, var(--c-panel));
+  display: flex; align-items: center; justify-content: center; }
 
 .shell {
   position: relative; flex: 1; min-width: 0; display: flex; gap: 4px; margin: 0 4px 4px 0; color: var(--c-text);
@@ -119,19 +122,19 @@ body.guild-dragging .tip { display: none; }
 
 .sidebar { width: 290px; flex: none; display: flex; flex-direction: column; min-height: 0; }
 .sidebar-top { padding: 12px 24px 16px; margin-top: 11px; }
-.sidebar-title { position: relative; display: flex; align-items: center; gap: 6px; height: 24px; padding-right: 32px; font-weight: 700; line-height: 24px; }
-.sidebar-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-title .platform-tag { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--c-fill); color: var(--c-text-2); font-size: 11px; font-weight: 600; line-height: 16px; }
-.sidebar-title .icon-btn { position: absolute; right: -2px; color: var(--c-strong); }
+.sidebar-title { position: relative; display: flex; align-items: center; gap: 6px; height: 24px; font-weight: 700; line-height: 24px; }
+.sidebar-title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.platform-tag { flex: none; padding: 1px 6px; border-radius: 4px; background: var(--c-fill); color: var(--c-text-2); font-size: 11px; font-weight: 600; line-height: 16px; }
 .sidebar-line { height: 1px; margin: 0 16px 0 8px; background: var(--c-line); }
-.channel-list { flex: 1; overflow-y: auto; padding: 0 16px 0 8px; }
+.channel-list { flex: 1; overflow-y: auto; padding: 0 16px 0 8px; contain: layout style; }
 
 .group { display: flex; align-items: center; padding: 6px 8px 6px 0; font-size: 12px; font-weight: 700; cursor: pointer; }
 .group .caret { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; transition: transform .15s; }
 .group.collapsed .caret { transform: rotate(-90deg); }
 .group .name { padding-left: 2px; }
 
-.channel { margin: 0 0 4px 16px; padding: 0 8px; border-radius: 6px; cursor: pointer; color: var(--c-text); }
+.channel { margin: 0 0 4px 16px; padding: 0 8px; border-radius: 6px; cursor: pointer; color: var(--c-text); content-visibility: auto; contain-intrinsic-size: auto 36px; }
+.channel.has-preview { contain-intrinsic-size: auto 52px; }
 .channel:hover, .channel:focus { background: var(--c-hover); }
 .channel.active { background: var(--c-fill); }
 .channel:focus { outline: none; }
@@ -140,9 +143,6 @@ body.guild-dragging .tip { display: none; }
 .channel.has-preview .channel-row { min-height: 0; margin-top: 5px; }
 .channel .type { width: 16px; height: 16px; margin-right: 6px; display: flex; align-items: center; justify-content: center; }
 .channel .label { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.channel .ctrl { display: none; gap: 4px; color: var(--c-text-3); }
-.channel:hover .ctrl, .channel.active .ctrl { display: flex; }
-.channel .ctrl svg:hover { color: var(--c-text); }
 .channel-chat-btn { width: 22px; height: 22px; margin-right: 4px; border: 0; border-radius: 4px; background: none; color: var(--c-text-3); display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none; opacity: 0; }
 .channel:hover .channel-chat-btn, .channel.active .channel-chat-btn, .channel-chat-btn:focus-visible { opacity: 1; }
 .channel-chat-btn:hover { background: var(--c-fill); color: var(--c-text); }

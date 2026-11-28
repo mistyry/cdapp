@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
@@ -7,12 +7,13 @@ use super::super::{
     ActivityKind, Channel, ChannelUnread, EmojiSet, GuildAccess, Member, MemberActivity, MemberPage,
 };
 use super::parse::{
-    attach_voice_users, build_nickname_map, build_person_map, cache_person_map, int_field,
-    parse_area_access, parse_area_channels, parse_subscribed_areas, str_field,
+    PersonSummary, attach_voice_users, build_nickname_map, build_person_map, cache_person_map,
+    int_field, parse_area_access, parse_area_channels, parse_subscribed_areas, str_field,
 };
-use crate::commands::{AppState, expire_oopz, lock, oopz_api_and_cache, with_oopz, with_oopz_api};
+use crate::commands::{AppState, expire_oopz, lock, oopz_api_and_cache, with_oopz};
 use crate::error::{AppError, AppResult};
-use crate::oopz::cache::CachedPerson;
+use crate::oopz::api::OopzApi;
+use crate::oopz::cache::{CachedPerson, OopzCache};
 use crate::oopz::gateway::timestamp_to_ms;
 
 pub(super) async fn resolve_area_id(
@@ -53,6 +54,8 @@ pub(super) async fn me(state: &Mutex<AppState>) -> AppResult<Value> {
         common_id: profile.pid.clone(),
         name: profile.name.clone(),
         avatar: profile.avatar.clone(),
+        bot: false,
+        system: false,
     });
     Ok(json!({
         "id": profile.uid,
@@ -185,28 +188,123 @@ pub(super) async fn guild_access(
     guild_id: &str,
 ) -> AppResult<GuildAccess> {
     let area_id = guild_id.to_owned();
-    let data = with_oopz_api(
-        state,
-        move |api| async move { api.area_info(&area_id).await },
-    )
+    let (cache, data) = with_oopz(state, move |api, cache, _| async move {
+        let data = api.area_info(&area_id).await?;
+        Ok((cache, data))
+    })
     .await?;
-    parse_area_access(guild_id, &data)
+    let access = parse_area_access(guild_id, &data)?;
+    let roles: Vec<(i64, String)> = access
+        .roles
+        .iter()
+        .filter(|r| r.id > 0 && !r.name.is_empty())
+        .map(|r| (r.id, r.name.clone()))
+        .collect();
+    cache.set_area_roles(guild_id, &roles);
+    if access.guild_id != guild_id {
+        cache.set_area_roles(&access.guild_id, &roles);
+    }
+    Ok(access)
 }
 
-pub(super) async fn members(
-    state: &Mutex<AppState>,
+pub(super) fn oopz_member_page_offsets(page: u32) -> (u64, u64) {
+    let p = page.max(1);
+    let offset_start = u64::from(p - 1) * 50;
+    (offset_start, offset_start + 51)
+}
+
+fn parse_oopz_role_counts(data: &Value) -> (BTreeMap<String, u64>, u64, bool) {
+    let mut group_counts = BTreeMap::new();
+    let mut online_sum = 0_u64;
+    let mut has_online = false;
+    if let Some(arr) = data.get("roleCount").and_then(Value::as_array) {
+        for entry in arr {
+            let Some(role) = int_field(entry, "role") else {
+                continue;
+            };
+            let Some(count) = int_field(entry, "count").and_then(|n| u64::try_from(n).ok()) else {
+                continue;
+            };
+            if role > 0 {
+                group_counts.insert(role.to_string(), count);
+                online_sum = online_sum.saturating_add(count);
+                has_online = true;
+            } else if role == 0 {
+                group_counts.insert("online".to_owned(), count);
+                online_sum = online_sum.saturating_add(count);
+                has_online = true;
+            } else if role == -1 {
+                group_counts.insert("offline".to_owned(), count);
+            }
+        }
+    }
+    (group_counts, online_sum, has_online)
+}
+
+fn parse_oopz_member_row(
+    row: &Value,
+    guild_id: &str,
+    cache: &OopzCache,
+    persons: &HashMap<String, PersonSummary>,
+    nicks: &HashMap<String, String>,
+) -> Option<Member> {
+    let uid = str_field(row, "uid");
+    if uid.is_empty() {
+        return None;
+    }
+    let person = persons.get(&uid);
+    let nickname = nicks.get(&uid).cloned().unwrap_or_default();
+    let role_id = int_field(row, "role").unwrap_or(-1);
+    let roles = if role_id > 0 {
+        vec![role_id]
+    } else {
+        Vec::new()
+    };
+    let pid_val = person.map(|x| x.pid.clone()).unwrap_or_default();
+    let cid_val = person.map(|x| x.common_id.clone()).unwrap_or_default();
+    let online = int_field(row, "online").unwrap_or(0) != 0;
+    let role_status = int_field(row, "roleStatus").unwrap_or(-1);
+    let (hoist_role_id, hoist_role_name) = if online && role_status > 0 {
+        let name = cache
+            .area_role_name(guild_id, role_status)
+            .unwrap_or_default();
+        (Some(role_status), name)
+    } else {
+        (None, String::new())
+    };
+    let activity = online.then(|| oopz_member_activity(row)).flatten();
+    Some(Member {
+        id: uid,
+        username: person.map(|x| x.name.clone()).unwrap_or_default(),
+        nickname,
+        identify_num: if pid_val.is_empty() {
+            cid_val.clone()
+        } else {
+            pid_val.clone()
+        },
+        avatar: person.map(|x| x.avatar.clone()).unwrap_or_default(),
+        online,
+        mobile_online: false,
+        bot: person.is_some_and(|x| x.bot),
+        roles,
+        color: 0,
+        pid: pid_val,
+        common_id: cid_val,
+        activity,
+        hoist_role_id,
+        hoist_role_name,
+    })
+}
+
+pub(super) async fn fetch_oopz_members_page(
+    api: &OopzApi,
+    cache: &OopzCache,
     guild_id: &str,
     page: u32,
 ) -> AppResult<MemberPage> {
     let p = page.max(1);
-    let offset_start = u64::from(p - 1) * 50;
-    let offset_end = offset_start + 49;
-    let area_id = guild_id.to_owned();
-    let (api, cache, data) = with_oopz(state, move |api, cache, _| async move {
-        let data = api.area_members(&area_id, offset_start, offset_end).await?;
-        Ok((api, cache, data))
-    })
-    .await?;
+    let (offset_start, offset_end) = oopz_member_page_offsets(p);
+    let data = api.area_members(guild_id, offset_start, offset_end).await?;
     let rows = data
         .get("members")
         .and_then(Value::as_array)
@@ -227,51 +325,27 @@ pub(super) async fn members(
         );
         let persons = build_person_map(p_res.ok());
         let nicks = build_nickname_map(n_res.ok());
-        cache_person_map(&cache, &persons, &nicks);
+        cache_person_map(cache, &persons, &nicks);
         (persons, nicks)
     };
-    let mut items = Vec::with_capacity(rows.len());
-    for row in rows {
-        let uid = str_field(row, "uid");
-        if uid.is_empty() {
-            continue;
-        }
-        let person = persons.get(&uid);
-        let nickname = nicks.get(&uid).cloned().unwrap_or_default();
-        let role_id = int_field(row, "role").unwrap_or(-1);
-        let roles = if role_id > 0 {
-            vec![role_id]
-        } else {
-            Vec::new()
-        };
-        let pid_val = person.map(|x| x.pid.clone()).unwrap_or_default();
-        let cid_val = person.map(|x| x.common_id.clone()).unwrap_or_default();
-        let online = int_field(row, "online").unwrap_or(0) != 0;
-        let activity = online.then(|| oopz_member_activity(row)).flatten();
-        items.push(Member {
-            id: uid,
-            username: person.map(|x| x.name.clone()).unwrap_or_default(),
-            nickname,
-            identify_num: if pid_val.is_empty() {
-                cid_val.clone()
-            } else {
-                pid_val.clone()
-            },
-            avatar: person.map(|x| x.avatar.clone()).unwrap_or_default(),
-            online,
-            bot: false,
-            roles,
-            color: 0,
-            pid: pid_val,
-            common_id: cid_val,
-            activity,
-        });
-    }
+    let items: Vec<Member> = rows
+        .iter()
+        .filter_map(|row| parse_oopz_member_row(row, guild_id, cache, &persons, &nicks))
+        .collect();
     let total = int_field(&data, "totalCount")
         .and_then(|n| u64::try_from(n).ok())
         .unwrap_or_else(|| u64::try_from(items.len()).unwrap_or(0));
-    let online = u64::try_from(items.iter().filter(|m| m.online).count()).unwrap_or(0);
-    let offline = total.saturating_sub(online);
+    let (group_counts, role_online_sum, has_online_role_count) = parse_oopz_role_counts(&data);
+    let (online, offline) = if let Some(&off) = group_counts.get("offline") {
+        let off = off.min(total);
+        (total.saturating_sub(off), off)
+    } else if has_online_role_count && role_online_sum > 0 {
+        let on = role_online_sum.min(total);
+        (on, total.saturating_sub(on))
+    } else {
+        let on = u64::try_from(items.iter().filter(|m| m.online).count()).unwrap_or(0);
+        (on, total.saturating_sub(on))
+    };
     let page_total = u32::try_from(total.div_ceil(50)).unwrap_or(u32::MAX).max(1);
     Ok(MemberPage {
         items,
@@ -280,7 +354,21 @@ pub(super) async fn members(
         total,
         online,
         offline,
+        group_counts,
     })
+}
+
+pub(super) async fn members(
+    state: &Mutex<AppState>,
+    guild_id: &str,
+    page: u32,
+) -> AppResult<MemberPage> {
+    let (api, cache, cred) = oopz_api_and_cache(state)?;
+    let res = fetch_oopz_members_page(&api, &cache, guild_id, page).await;
+    if matches!(res, Err(AppError::Unauthorized(_))) {
+        expire_oopz(state, &cred.uid, &cred.signature);
+    }
+    res
 }
 
 pub(super) fn oopz_member_activity(row: &Value) -> Option<MemberActivity> {

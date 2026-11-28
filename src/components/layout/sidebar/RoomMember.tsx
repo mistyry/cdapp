@@ -1,10 +1,12 @@
-import { Show, createSignal } from "solid-js";
+import { Show, createSignal, onCleanup } from "solid-js";
 import HeadphoneOff from "lucide-solid/icons/headphone-off";
 import Mic from "lucide-solid/icons/mic";
 import MicOff from "lucide-solid/icons/mic-off";
 import ScreenShare from "lucide-solid/icons/screen-share";
-import { liveOf } from "../../../stores/session";
+import { guildOfAny, liveOf } from "../../../stores/session";
 import { share } from "../../../stores/share";
+import { DM_VIEW, ui } from "../../../stores/ui";
+import { anchorOf, closeUserCard, onUserCardOpen, openUserCard } from "../../../stores/userCard";
 import { isSpeaking, mic, micFailed, micText, output, voice, volumeOf, type VoicePeer } from "../../../stores/voice";
 import { selfWatchable, watchFromList } from "../../../stores/watch";
 import Avatar from "../../common/Avatar";
@@ -26,17 +28,55 @@ export function LiveMark(p: { watch?: () => void }) {
 export default function RoomMember(p: { peer: VoicePeer }) {
   const user = () => ({ id: p.peer.id, name: p.peer.name || "未知用户", avatar: p.peer.avatar || undefined, online: true });
   const [menu, setMenu] = createSignal<{ x: number; y: number } | null>(null);
+  onCleanup(onUserCardOpen(() => setMenu(null)));
   const self = () => p.peer.id === voice.me?.id;
   const micOff = () => (self() ? mic.muted || micFailed() : p.peer.micOff);
   const micOffTip = () => (self() && micFailed() ? micText() : "已关闭麦克风");
   const headsetOff = () => (self() ? output.deafened : p.peer.headsetOff);
+  const openCard = (el: HTMLElement) => {
+    setMenu(null);
+    const g = guildOfAny(voice.channelId);
+    void openUserCard({
+      userId: p.peer.id,
+      platform: g?.platform ?? voice.platform ?? "kook",
+      guildId: g?.id ?? (ui.view && ui.view !== DM_VIEW ? ui.view : undefined),
+      anchor: anchorOf(el),
+      trigger: el,
+      seed: {
+        id: p.peer.id,
+        displayName: p.peer.name,
+        avatar: p.peer.avatar || undefined,
+        online: true,
+      },
+    });
+  };
   const open = (e: MouseEvent) => {
     e.preventDefault();
+    closeUserCard(false);
     setMenu({ x: e.clientX, y: e.clientY });
   };
   return (
     <>
-      <div class={`voice-member ${isSpeaking(p.peer.id) ? "speaking" : ""}`} onContextMenu={open} aria-haspopup="menu" aria-expanded={menu() !== null}>
+      <div
+        class={`voice-member clickable ${isSpeaking(p.peer.id) ? "speaking" : ""}`}
+        role="button"
+        tabIndex={0}
+        aria-label={`查看 ${user().name} 的资料`}
+        onClick={(e) => {
+          if ((e.target as Element).closest(".live-watch")) return;
+          openCard(e.currentTarget);
+        }}
+        onKeyDown={(e) => {
+          if ((e.target as Element).closest(".live-watch")) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openCard(e.currentTarget);
+          }
+        }}
+        onContextMenu={open}
+        aria-haspopup="menu"
+        aria-expanded={menu() !== null}
+      >
         <Avatar user={user()} size={24} />
         <span class="voice-name">{user().name}</span>
         <Show when={isSpeaking(p.peer.id) && !micOff() && !p.peer.serverMute}><span class="voice-speaking" aria-label="正在说话" role="img"><Mic size={14} /></span></Show>

@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
 import {
+  access,
   auto,
   calls,
   flush,
@@ -196,4 +198,136 @@ test("频道预览取自频道列表并随推送更新", async () => {
   expect(textOf("A", "A-t2").preview).toBe("服务器昵称：新");
   pushCh("A-t1", "m-open", { author: { id: "u", username: "u", nickname: "服务器昵称" }, last_msg_content: "服务器昵称：x" });
   expect(session.messages["A-t1"]?.slice(-1)[0]?.name).toBe("服务器昵称");
+});
+
+test("热切已加载服务器直接切换目标频道，且浏览器态索引与 reconcile 保留频道对象引用", async () => {
+  const child = Bun.spawn({
+    cmd: [process.execPath, "--conditions=browser", "-e", `
+      import { mock } from "bun:test";
+      import { createEffect, createRoot } from "solid-js";
+      let rev = 1;
+      mock.module("@tauri-apps/api/core", () => ({
+        invoke: async (cmd, args) => {
+          if (cmd === "guild_access") {
+            return {
+              guildId: args.guildId,
+              ownerId: "o",
+              master: false,
+              myRoles: [],
+              roles: [{ id: 0, name: "", color: 0, position: 999, hoist: false, permissions: (1 << 11) | (1 << 12) }],
+            };
+          }
+          if (cmd === "channels") {
+            const g = args.guildId;
+            return [
+              { id: g + "-t1", name: "t1-v" + rev, kind: "text", rawType: 1, parentId: null, level: 0, limit: 0 },
+              { id: g + "-t2", name: "t2", kind: "text", rawType: 1, parentId: null, level: 1, limit: 0 },
+              ...(rev >= 2 && g === "A" ? [{ id: "A-t3", name: "t3", kind: "text", rawType: 1, parentId: null, level: 2, limit: 0 }] : []),
+            ];
+          }
+          if (cmd === "messages") return { items: [], end: true };
+          return null;
+        },
+        Channel: class {},
+      }));
+      mock.module("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
+      const state = await import("./src/stores/session/state.ts");
+      const nav = await import("./src/stores/session/nav.ts");
+      const uiMod = await import("./src/stores/ui.ts");
+      state.setSession({
+        phase: "ready",
+        me: { id: "me", name: "me", online: true },
+        guilds: [
+          { id: "A", name: "A", groups: [] },
+          { id: "B", name: "B", groups: [] },
+        ],
+      });
+      await nav.selectGuild("A");
+      await nav.selectGuild("B");
+      const refBefore = state.channelById("A-t1")?.channel;
+      const targets = [];
+      const dispose = createRoot((d) => {
+        createEffect(() => {
+          const t = uiMod.ui.target;
+          targets.push(t.kind === "channel" ? t.channelId : t.kind);
+        });
+        return d;
+      });
+      targets.length = 0;
+      await nav.selectGuild("A");
+      await new Promise((r) => setTimeout(r, 10));
+      const refAfterSame = state.channelById("A-t1")?.channel;
+      rev = 2;
+      await nav.reloadChannels("A");
+      const refAfterAdd = state.channelById("A-t1")?.channel;
+      const added = state.channelById("A-t3")?.channel;
+      dispose();
+      console.log(JSON.stringify({
+        targets,
+        sameRefReload: refBefore === refAfterSame,
+        sameRefAdd: refBefore === refAfterAdd,
+        updatedName: refAfterAdd?.name,
+        addedId: added?.id ?? null,
+      }));
+    `],
+    cwd: fileURLToPath(new URL("../../../", import.meta.url)),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = await new Response(child.stdout).text();
+  const error = await new Response(child.stderr).text();
+  expect(await child.exited).toBe(0);
+  expect(error).toBe("");
+  expect(JSON.parse(output)).toEqual({
+    targets: ["A-t1"],
+    sameRefReload: true,
+    sameRefAdd: true,
+    updatedName: "t1-v2",
+    addedId: "A-t3",
+  });
+});
+
+test("热切无可用频道的已加载服务器时，频道或权限刷新后自动补选可用频道", async () => {
+  await selectGuild("gEmpty");
+  expect(ui.target.kind).toBe("none");
+  await selectGuild("B");
+
+  auto.channels = ({ guildId }) =>
+    guildId === "gEmpty" ? [raw("gEmpty-t1", "新文字")] : [raw(`${guildId}-t1`, "t1")];
+  await selectGuild("gEmpty");
+  expect(ui.view).toBe("gEmpty");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "gEmpty", channelId: "gEmpty-t1" });
+
+  auto.guild_access = ({ guildId }) => access(guildId, { everyone: guildId === "A" ? 0 : undefined });
+  await selectGuild("A");
+  expect(ui.target.kind).toBe("none");
+  await selectGuild("B");
+
+  hold.add("guild_access");
+  hold.add("channels");
+  const hot = selectGuild("A");
+  expect(ui.view).toBe("A");
+  expect(ui.target.kind).toBe("none");
+  release("channels", [raw("A-t1", "t1")], (a) => a.guildId === "A");
+  await flush();
+  expect(ui.target.kind).toBe("none");
+  release("guild_access", access("A"), (a) => a.guildId === "A");
+  await hot;
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+});
+
+test("热切无可用频道的服务器期间切走后，旧刷新完成不覆盖当前目标", async () => {
+  await selectGuild("gEmpty");
+  await selectGuild("B");
+
+  hold.add("channels");
+  const stale = selectGuild("gEmpty");
+  expect(ui.view).toBe("gEmpty");
+  hold.delete("channels");
+  await selectGuild("A");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+  release("channels", [raw("gEmpty-t1", "新文字")], (a) => a.guildId === "gEmpty");
+  await stale;
+  expect(ui.view).toBe("A");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
 });

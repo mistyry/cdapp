@@ -413,3 +413,70 @@ fn dm_history() {
     assert!(History::from_dm(&json!([]), 50).is_err());
     assert!(History::from_dm(&Value::Null, 50).is_err());
 }
+
+#[test]
+fn member_mobile_online_and_hoist_require_online() {
+    let p = MemberPage::from_raw(&json!({
+        "data": [
+            {
+                "id": "1",
+                "username": "ios-hoist",
+                "online": true,
+                "os": "iOS",
+                "hoist_info": {"role_id": 414_159, "name": "氦能部", "color": 16_592_220}
+            },
+            {
+                "id": "2",
+                "username": "android-plain",
+                "online": true,
+                "os": "Android",
+                "hoist_info": {"role_id": 0, "name": "忽略"}
+            },
+            {
+                "id": "3",
+                "username": "web-online",
+                "online": true,
+                "os": "Websocket"
+            },
+            {
+                "id": "4",
+                "username": "offline-ios-with-hoist",
+                "online": false,
+                "os": "iOS",
+                "hoist_info": {"role_id": 414_159, "name": "氦能部"}
+            }
+        ],
+        "user_count": 4,
+        "online_count": 3,
+        "offline_count": 1
+    }))
+    .unwrap();
+    assert!(p.group_counts.is_empty());
+    assert!(p.items[0].mobile_online);
+    assert_eq!(p.items[0].hoist_role_id, Some(414_159));
+    assert_eq!(p.items[0].hoist_role_name, "氦能部");
+    assert!(p.items[1].mobile_online);
+    assert_eq!(p.items[1].hoist_role_id, None);
+    assert_eq!(p.items[1].hoist_role_name, "");
+    assert!(!p.items[2].mobile_online);
+    assert_eq!(p.items[2].hoist_role_id, None);
+    assert!(!p.items[3].mobile_online);
+    assert_eq!(p.items[3].hoist_role_id, None);
+    assert_eq!(p.items[3].hoist_role_name, "");
+}
+
+#[test]
+fn dm_user_mobile_online_requires_online() {
+    let p = DmPage::from_raw(&json!({
+        "items": [
+            {"code": "a", "target_info": {"id": "1", "username": "u1", "online": true, "os": "iOS"}, "latest_msg_time": 30},
+            {"code": "b", "target_info": {"id": "2", "username": "u2", "online": true, "os": "Websocket"}, "latest_msg_time": 20},
+            {"code": "c", "target_info": {"id": "3", "username": "u3", "online": false, "os": "Android"}, "latest_msg_time": 10}
+        ],
+        "meta": {"page": 1, "page_total": 1, "total": 3}
+    }))
+    .unwrap();
+    assert!(p.items[0].target.mobile_online);
+    assert!(!p.items[1].target.mobile_online);
+    assert!(!p.items[2].target.mobile_online);
+}

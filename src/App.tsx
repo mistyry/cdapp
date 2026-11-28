@@ -1,6 +1,6 @@
-import { Match, Show, Switch, createEffect, on, onCleanup, onMount } from "solid-js";
+import { Match, Show, Switch, createEffect, on, onCleanup, onMount, untrack } from "solid-js";
 import { DM_VIEW, ui } from "./stores/ui";
-import { boot, diag, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
+import { boot, diag, pwPrompt, readCurrent, refreshAccess, session, setSession, skipRestore } from "./stores/session";
 import GuildBar from "./components/layout/GuildBar";
 import ChannelSidebar from "./components/layout/ChannelSidebar";
 import ChatPane from "./components/layout/ChatPane";
@@ -21,6 +21,8 @@ import StorageProblem from "./components/common/StorageProblem";
 import { dragRegion, titleInset, watchWindow } from "./stores/window";
 import WindowControls from "./components/common/WindowControls";
 import BootLoader from "./components/common/BootLoader";
+import UserCard from "./components/common/UserCard";
+import { closeUserCard } from "./stores/userCard";
 import MediaViewer from "./components/media/MediaViewer";
 import { soundsPending, syncSounds } from "./stores/sounds";
 import { viewer } from "./stores/mediaViewer";
@@ -56,6 +58,16 @@ export default function App() {
     document.removeEventListener("visibilitychange", back);
   });
   createEffect(on(() => ui.settings, (v) => !v && readCurrent(), { defer: true }));
+  createEffect(() => {
+    if (
+      ui.settings ||
+      viewer.open ||
+      Boolean(pwPrompt.channelId) ||
+      (watching() && (watch.mode === "app" || watch.mode === "screen"))
+    ) {
+      untrack(() => closeUserCard(false));
+    }
+  });
   return (
     <div class={`app ${titleInset() ? "titled" : ""} ${session.phase === "boot" && storage.info?.status !== "ready" && storage.info ? "" : session.phase === "boot" || soundsPending() ? "booting" : ""}`}>
       <Show when={titleInset()}>
@@ -105,6 +117,7 @@ export default function App() {
         </Match>
       </Switch>
       <Show when={session.phase === "ready" && viewer.open}><MediaViewer /></Show>
+      <Show when={session.phase === "ready"}><UserCard /></Show>
       <Show when={session.error}>
         <div class="toast" onClick={() => setSession("error", null)}>{session.error}</div>
       </Show>

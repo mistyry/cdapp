@@ -4,7 +4,7 @@ import type { Attachment, Embed, ItemMeta, OopzAttachment, OopzSticker } from ".
 export type { Platform };
 export type User = {
   id: string; name: string; tag?: string; avatar?: string; color?: string;
-  online: boolean; activity?: string; pid?: string; commonId?: string;
+  online: boolean; mobileOnline?: boolean; activity?: string; pid?: string; commonId?: string;
 };
 export type VoiceUser = User & { live?: LiveInfo };
 export type Channel = {
@@ -21,6 +21,7 @@ export type Access = { status: "loading" | "ready" | "failed"; data?: GuildAcces
 export type MemberList = {
   key: string; guildId: string; channelId: string;
   items: MemberDto[]; page: number; pageTotal: number; total: number; online: number; offline: number;
+  groupCounts?: Record<string, number>;
   loading: boolean; failed: boolean;
 };
 export type Group = { id: string; name: string; loose?: boolean; channels: Channel[] };

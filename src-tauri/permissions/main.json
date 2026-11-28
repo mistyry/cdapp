@@ -58,6 +58,7 @@
           "channel_guild",
           "emojis",
           "members",
+          "user_profile",
           "subscribe_members",
           "messages",
           "messages_after",

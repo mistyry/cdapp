@@ -58,6 +58,8 @@ pub(super) async fn prepare_voice_join(
         common_id: profile.pid.clone(),
         name: profile.name.clone(),
         avatar: profile.avatar.clone(),
+        bot: false,
+        system: false,
     });
     Ok(Box::new(OopzVoiceStarter {
         ctx: OopzVoiceContext {

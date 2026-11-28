@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, RequestBuilder};
 use serde::Serialize;
@@ -9,13 +11,42 @@ use crate::error::{AppError, AppResult};
 
 mod dm;
 mod guild;
+#[cfg(test)]
+mod guild_tests;
 mod message;
 #[cfg(test)]
 mod tests;
+mod user;
 mod voice;
 
 pub use self::dm::DM_PAGE;
+pub(crate) use self::guild::clear_guild_view_pool;
 pub use self::message::{HISTORY_PAGE, UPLOAD_LIMIT, check_upload, msg_type};
+
+static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_client() -> AppResult<reqwest::Client> {
+    if let Some(client) = SHARED_HTTP.get() {
+        return Ok(client.clone());
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh-CN"));
+    headers.insert("x-client-version", HeaderValue::from_static(CLIENT_VERSION));
+    headers.insert(
+        "x-client-utm",
+        HeaderValue::from_static("official.site....web"),
+    );
+    headers.insert(
+        header::REFERER,
+        HeaderValue::from_static("https://www.kookapp.cn/app/"),
+    );
+    let built = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    Ok(SHARED_HTTP.get_or_init(|| built).clone())
+}
 
 #[derive(Clone)]
 pub struct Api {
@@ -31,28 +62,16 @@ impl Api {
     }
 
     #[cfg(test)]
-    pub(super) fn with_base_url_for_test(base: String, token: Option<String>) -> AppResult<Self> {
+    pub(crate) fn with_base_url_for_test(base: String, token: Option<String>) -> AppResult<Self> {
         Self::build(base, token)
     }
 
     fn build(base: String, token: Option<String>) -> AppResult<Self> {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh-CN"));
-        headers.insert("x-client-version", HeaderValue::from_static(CLIENT_VERSION));
-        headers.insert(
-            "x-client-utm",
-            HeaderValue::from_static("official.site....web"),
-        );
-        headers.insert(
-            header::REFERER,
-            HeaderValue::from_static("https://www.kookapp.cn/app/"),
-        );
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .default_headers(headers)
-            .timeout(std::time::Duration::from_secs(15))
-            .build()?;
-        Ok(Self { http, base, token })
+        Ok(Self {
+            http: shared_client()?,
+            base,
+            token,
+        })
     }
 
     #[must_use]

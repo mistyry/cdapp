@@ -18,13 +18,15 @@ pub(crate) struct CachedMessage {
     pub(crate) target_uid: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CachedPerson {
     pub(crate) uid: String,
     pub(crate) pid: String,
     pub(crate) common_id: String,
     pub(crate) name: String,
     pub(crate) avatar: String,
+    pub(crate) bot: bool,
+    pub(crate) system: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +93,52 @@ struct Inner {
     upload_order: VecDeque<String>,
     official_stickers: HashMap<String, CachedSticker>,
     official_stickers_loaded: bool,
+    area_roles: HashMap<String, HashMap<i64, String>>,
     gw_sub: Option<mpsc::UnboundedSender<GatewaySubCmd>>,
+}
+
+impl Inner {
+    fn merge_person_locked(&mut self, incoming: CachedPerson, overwrite_non_empty: bool) {
+        if incoming.uid.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.persons.get_mut(&incoming.uid) {
+            let take = |dst: &mut String, src: String| {
+                if !src.is_empty() && (overwrite_non_empty || dst.is_empty()) {
+                    *dst = src;
+                    true
+                } else {
+                    false
+                }
+            };
+            take(&mut existing.name, incoming.name);
+            take(&mut existing.avatar, incoming.avatar);
+            let idx_pid = take(&mut existing.pid, incoming.pid).then(|| existing.pid.clone());
+            let idx_common = take(&mut existing.common_id, incoming.common_id)
+                .then(|| existing.common_id.clone());
+            existing.bot |= incoming.bot;
+            existing.system |= incoming.system;
+            if let Some(cid) = idx_common {
+                self.common_to_uid.insert(cid, incoming.uid.clone());
+            }
+            if let Some(pid) = idx_pid {
+                self.common_to_uid.insert(pid, incoming.uid);
+            }
+            return;
+        }
+        if !overwrite_non_empty && incoming.name.is_empty() {
+            return;
+        }
+        if !incoming.common_id.is_empty() {
+            self.common_to_uid
+                .insert(incoming.common_id.clone(), incoming.uid.clone());
+        }
+        if !incoming.pid.is_empty() {
+            self.common_to_uid
+                .insert(incoming.pid.clone(), incoming.uid.clone());
+        }
+        self.persons.insert(incoming.uid.clone(), incoming);
+    }
 }
 
 #[derive(Clone)]
@@ -187,26 +234,23 @@ impl OopzCache {
                     for u in &ch.users {
                         g.voice_user_channel
                             .insert(u.id.clone(), (area_id.to_owned(), ch.id.clone()));
-                        if !u.common_id.is_empty() || !u.pid.is_empty() {
-                            let cid = if u.common_id.is_empty() {
-                                u.pid.clone()
+                        if !u.id.is_empty() && (!u.common_id.is_empty() || !u.pid.is_empty()) {
+                            let name = if u.nickname.is_empty() {
+                                u.username.clone()
                             } else {
-                                u.common_id.clone()
+                                u.nickname.clone()
                             };
-                            g.common_to_uid.insert(cid.clone(), u.id.clone());
-                            g.persons.insert(
-                                u.id.clone(),
+                            g.merge_person_locked(
                                 CachedPerson {
                                     uid: u.id.clone(),
                                     pid: u.pid.clone(),
-                                    common_id: cid,
-                                    name: if u.nickname.is_empty() {
-                                        u.username.clone()
-                                    } else {
-                                        u.nickname.clone()
-                                    },
+                                    common_id: u.common_id.clone(),
+                                    name,
                                     avatar: u.avatar.clone(),
+                                    bot: false,
+                                    system: false,
                                 },
+                                true,
                             );
                         }
                     }
@@ -323,17 +367,14 @@ impl OopzCache {
     }
 
     pub(crate) fn remember_person(&self, p: CachedPerson) {
-        if p.uid.is_empty() {
-            return;
-        }
         if let Ok(mut g) = self.inner.lock() {
-            if !p.common_id.is_empty() {
-                g.common_to_uid.insert(p.common_id.clone(), p.uid.clone());
-            }
-            if !p.pid.is_empty() {
-                g.common_to_uid.insert(p.pid.clone(), p.uid.clone());
-            }
-            g.persons.insert(p.uid.clone(), p);
+            g.merge_person_locked(p, true);
+        }
+    }
+
+    pub(crate) fn remember_person_missing(&self, p: CachedPerson) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.merge_person_locked(p, false);
         }
     }
 
@@ -405,5 +446,27 @@ impl OopzCache {
             .lock()
             .ok()
             .and_then(|g| g.official_stickers.get(id).cloned())
+    }
+
+    pub(crate) fn set_area_roles(&self, area_id: &str, roles: &[(i64, String)]) {
+        if area_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            let map = roles
+                .iter()
+                .filter(|(id, name)| *id > 0 && !name.is_empty())
+                .map(|(id, name)| (*id, name.clone()))
+                .collect();
+            g.area_roles.insert(area_id.to_owned(), map);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn area_role_name(&self, area_id: &str, role_id: i64) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.area_roles.get(area_id)?.get(&role_id).cloned())
     }
 }

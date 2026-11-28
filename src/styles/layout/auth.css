@@ -124,7 +124,7 @@
 .outgoing.uncertain .state { color: var(--c-mention); }
 .outgoing .state button { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--c-brand-text); font-size: 12px; cursor: pointer; }
 
-.me-entry { cursor: pointer; border-radius: 50%; }
+.me-entry { cursor: pointer; border-radius: 50%; --avatar-cutout: var(--c-app-solid); }
 .guild-item:focus-visible, .me-entry:focus-visible { outline: 2px solid var(--c-brand); outline-offset: -2px; }
 .settings { position: fixed; inset: 0; z-index: 20; background: var(--c-app-solid); --st-w: 680px; --st-nav: 208px; --st-gap: 32px; --st-left: max(calc(50% - var(--st-w) / 2), calc(var(--st-nav) + var(--st-gap) + 24px)); }
 
@@ -180,13 +180,16 @@
 .outgoing progress { width: 120px; height: 6px; }
 
 .dm { display: flex; align-items: center; gap: 8px; margin: 0 0 2px 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
-.dm:hover { background: var(--c-hover); }
-.dm.active { background: var(--c-fill); }
+.dm:hover { background: var(--c-hover); --avatar-cutout: var(--c-hover-solid); }
+.dm.active { background: var(--c-fill); --avatar-cutout: var(--c-fill-solid); }
 .dm-info { flex: 1; min-width: 0; }
-.dm-name, .dm-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dm-name { font-size: 14px; line-height: 20px; color: var(--c-text-2); }
+.dm-name { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; font-size: 14px; line-height: 20px; color: var(--c-text-2); }
+.dm-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-tags { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.dm-tag { flex: none; padding: 1px 5px; border-radius: 4px; font-size: 11px; line-height: 16px; font-weight: 600; background: var(--c-fill); color: var(--c-text-2); }
+.dm.active .dm-tag { background: color-mix(in srgb, var(--c-text) 10%, transparent); }
 .dm.unread .dm-name, .dm.active .dm-name { color: var(--c-text); font-weight: 700; }
-.dm-preview { font-size: 12px; line-height: 16px; color: var(--c-text-3); }
+.dm-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 16px; color: var(--c-text-3); }
 .dm .badge { flex: none; }
 .dialog-input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--c-line); border-radius: 10px; background: var(--c-fill); color: var(--c-text); font-size: 14px; }
 .dialog-error { margin-top: 8px !important; color: var(--c-danger-label); }

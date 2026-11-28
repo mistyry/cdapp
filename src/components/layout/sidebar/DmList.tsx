@@ -14,14 +14,22 @@ export default function DmList() {
     <div class="channel-list dm-list" onScroll={onScroll}>
       <For each={session.dms}>
         {(c) => {
-          const user = () => ({ id: c.target.id, name: c.target.nickname || c.target.username || "未知用户", avatar: c.target.avatar || undefined, online: c.target.online });
+          const user = () => ({ id: c.target.id, name: c.target.nickname || c.target.username || "未知用户", avatar: c.target.avatar || undefined, online: c.target.online, mobileOnline: c.target.online && Boolean(c.target.mobileOnline) });
           const active = () => currentChatCode() === c.code;
           return (
             <div class={`dm ${active() ? "active" : ""} ${c.unread && !active() ? "unread" : ""}`} role="button" tabIndex={0} aria-current={active()} onClick={() => selectDm(c.code)}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void selectDm(c.code); } }}>
               <Avatar user={user()} size={32} status />
               <div class="dm-info">
-                <div class="dm-name">{user().name}<Show when={c.platform === "oopz"}><span class="bot-tag">OOPZ</span></Show><Show when={c.target.system}><span class="bot-tag">系统</span></Show><Show when={c.target.bot}><span class="bot-tag">机器人</span></Show></div>
+                <div class="dm-name">
+                  <span class="dm-title">{user().name}</span>
+                  <Show when={c.target.system || c.target.bot}>
+                    <span class="dm-tags">
+                      <Show when={c.target.system}><span class="dm-tag">系统</span></Show>
+                      <Show when={c.target.bot}><span class="dm-tag">机器人</span></Show>
+                    </span>
+                  </Show>
+                </div>
                 <div class="dm-preview">{c.preview}</div>
               </div>
               <Show when={c.unread && !active()}><span class="badge">{c.unread > 99 ? "99+" : c.unread}</span></Show>

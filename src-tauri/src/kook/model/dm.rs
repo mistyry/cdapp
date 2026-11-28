@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{DmChat, DmPage, DmSent, DmUser, History, id_of, int_of, kind_name};
+use super::{DmChat, DmPage, DmSent, DmUser, History, id_of, int_of, is_mobile_os, kind_name};
 
 impl DmChat {
     #[must_use]
@@ -20,6 +20,8 @@ impl DmChat {
             Some(Value::Bool(b)) => *b,
             other => int_of(other).unwrap_or(0) != 0,
         };
+        let online = flag("online");
+        let mobile_online = online && is_mobile_os(&s(t, "os"));
         Some(Self {
             code: code.to_owned(),
             target: DmUser {
@@ -28,7 +30,8 @@ impl DmChat {
                 nickname: s(t, "nickname"),
                 identify_num: s(t, "identify_num"),
                 avatar: s(t, "avatar"),
-                online: flag("online"),
+                online,
+                mobile_online,
                 bot: flag("bot"),
                 system: flag("is_sys"),
             },

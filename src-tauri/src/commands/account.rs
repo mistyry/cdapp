@@ -55,6 +55,7 @@ pub(crate) fn reset(s: &mut AppState) {
         ..AppState::default()
     };
     sync_denoise_auth(s);
+    crate::kook::api::clear_guild_view_pool();
 }
 
 pub(crate) fn expire(state: &Mutex<AppState>, token: &str) -> bool {

@@ -109,3 +109,37 @@ pub(crate) fn resolve_platform_for_dm(
     };
     select_logged_in(&s, explicit, hint)
 }
+
+pub(crate) fn resolve_platform_for_user(
+    state: &Mutex<AppState>,
+    user_id: &str,
+    guild_id: Option<&str>,
+    explicit: Option<Platform>,
+) -> AppResult<Platform> {
+    let s = lock(state)?;
+    let user_id = user_id.trim();
+    let guild_id = guild_id.map(str::trim).filter(|g| !g.is_empty());
+    let is_alnum_non_digit = |id: &str| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            && !id.bytes().all(|b| b.is_ascii_digit())
+    };
+    let hint = if let Some(gid) = guild_id {
+        if s.oopz_cache.areas().iter().any(|a| a == gid) || is_alnum_non_digit(gid) {
+            Some(Platform::Oopz)
+        } else if gid.bytes().all(|b| b.is_ascii_digit()) {
+            Some(Platform::Kook)
+        } else {
+            None
+        }
+    } else if !user_id.is_empty()
+        && (s.oopz_cache.person(user_id).is_some() || is_alnum_non_digit(user_id))
+    {
+        Some(Platform::Oopz)
+    } else if !user_id.is_empty() && user_id.bytes().all(|b| b.is_ascii_digit()) {
+        Some(Platform::Kook)
+    } else {
+        None
+    };
+    select_logged_in(&s, explicit, hint)
+}

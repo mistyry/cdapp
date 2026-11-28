@@ -1,4 +1,4 @@
-export { guildPlatform, channelPlatform, platformMeId, platformMeUser, dualLoggedIn, scopedPlatform, isChatChannel, session, setSession, report, accountGen, dmKey, guildOfAny } from "./session/state";
+export { guildById, channelById, guildPlatform, channelPlatform, platformMeId, platformMeUser, dualLoggedIn, scopedPlatform, isChatChannel, session, setSession, report, accountGen, dmKey, guildOfAny } from "./session/state";
 export { names, plainContent, toGroups } from "./session/convert";
 export { boot, enter, enterWorkspace, expire, expireOopz, loginKookComplete, logout, logoutAll, logoutKook, logoutOopz, openPlatformLogin, setOopzSession, skipRestore } from "./session/auth";
 export { loadFolders, loadGuilds, loadOopzGuilds, openDm, selectGuild, selectChannel, retryAccess, syncActivePlatform } from "./session/nav";
@@ -15,7 +15,7 @@ export {
   updateFolderSettings,
 } from "./session/folders";
 export { loadHistory, loadOlder, loadNewer, jumpLatest, type JumpResult, jumpTo } from "./session/history";
-export { canSend, msgKey, loadAccess, refreshAccess, permsOf, checkChannelPerms, readable, visible, sendBlock, SEND_BLOCK_TEXT, type SendBlockReason, isUnjoinedKookVoice, canOpenChat, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";
+export { canSend, msgKey, loadAccess, refreshAccess, channelPermsIn, visibleIn, readableIn, voiceBlockIn, permsOf, checkChannelPerms, readable, visible, sendBlock, SEND_BLOCK_TEXT, type SendBlockReason, isUnjoinedKookVoice, canOpenChat, voiceBlock, accessState, enterVoice, cancelPassword, pwPrompt } from "./session/access";
 export { closeMembers, ensureMembers, refreshMembers, loadMoreMembers } from "./session/members";
 export { cardFileSrcs, onUploadProgress, checkFile, stageFiles, unstage, submit, cancelUpload, send, retry, verify, discard } from "./session/outbox";
 export { canEdit, canDelete, canReact, editMessage, deleteMessage, isReacting, reactFailed, toggleReaction } from "./session/edit";

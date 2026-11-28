@@ -257,3 +257,28 @@ test("当前频道失去查看权限且无替代频道时关闭查看器并暂�
   expect(paused).toBe(1);
   expect(mv.activeAudioId()).toBeNull();
 });
+
+test("reloadChannels 与 loadAccess 仅清理目标服务器的隐藏频道数据，不影响其他服务器", async () => {
+  auto.channels = ({ guildId }) =>
+    guildId === "A"
+      ? [raw("A-t1", "t1"), raw("A-t2", "t2")]
+      : [raw("B-t1", "t1"), withOw("B-hide", "h", [{ roleId: 0, allow: 0, deny: VIEW }])];
+  await selectGuild("A");
+  await selectGuild("B");
+  setSession("messages", "A-t2", [{ id: "m-a", author: "u", createAt: 1, time: "", short: "", type: 1, content: "a" }]);
+  setSession("unread", "A-t2", { guildId: "A", unread: true, mentions: 1, readAt: 0 });
+  setSession("messages", "B-hide", [{ id: "m-b", author: "u", createAt: 1, time: "", short: "", type: 1, content: "b" }]);
+  setSession("unread", "B-hide", { guildId: "B", unread: true, mentions: 1, readAt: 0 });
+
+  auto.channels = ({ guildId }) =>
+    guildId === "A"
+      ? [raw("A-t1", "t1"), withOw("A-t2", "t2", [{ roleId: 0, allow: 0, deny: VIEW }])]
+      : [raw("B-t1", "t1"), withOw("B-hide", "h", [{ roleId: 0, allow: 0, deny: VIEW }])];
+  await reloadChannels("A");
+
+  expect(session.messages["A-t2"]).toBeUndefined();
+  expect(session.unread["A-t2"]).toBeUndefined();
+  expect(session.messages["B-hide"]).toBeDefined();
+  expect(session.unread["B-hide"]).toBeDefined();
+  expect(ui.target).toEqual({ kind: "channel", guildId: "B", channelId: "B-t1" });
+});

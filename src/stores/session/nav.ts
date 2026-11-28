@@ -1,12 +1,16 @@
+import { batch } from "solid-js";
+import { reconcile } from "solid-js/store";
 import { api, type Platform, type Raw } from "../../lib/api";
 import { parseFolders, type FolderDto } from "../../lib/guildFolders";
+import type { Channel, Guild } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
+import { closeUserCard } from "../userCard";
 import { ui, setUi, NONE, DM_VIEW } from "../ui";
-import { canOpenChat, leaveHidden, loadAccess, readable, refreshAccess } from "./access";
+import { canOpenChat, leaveHidden, loadAccess, readableIn, refreshAccess } from "./access";
 import { toGroups } from "./convert";
 import { loadDms } from "./dm";
 import { loadHistory } from "./history";
-import { channelById, guildOf, guildPlatform, platformGen, platformMeId, report, scopedPlatform, session, sessionUp, setSession, st } from "./state";
+import { channelById, guildById, guildPlatform, isChatChannel, platformGen, platformMeId, report, scopedPlatform, session, sessionUp, setSession, st } from "./state";
 import { loadUnread, readCurrent } from "./unread";
 
 export function syncActivePlatform(platform: Platform) {
@@ -106,29 +110,87 @@ export const activated = new Set<string>();
 
 export function openDm() {
   st.epoch++;
+  closeUserCard();
   closeViewer();
   pauseActiveAudio();
   setUi({ view: DM_VIEW, target: NONE });
   if (!session.dmList.loaded && !session.dmList.loading) void loadDms();
 }
 
+function pickChannel(guild: Guild, platform: Platform): Channel | undefined {
+  let firstChat: Channel | undefined;
+  let firstText: Channel | undefined;
+  let lastHit: Channel | undefined;
+  let defHit: Channel | undefined;
+  const lastId = ui.lastChannel[guild.id];
+  const defId = session.access[guild.id]?.data?.defaultChannelId;
+  for (const grp of guild.groups) {
+    for (const c of grp.channels) {
+      if (!canOpenChat(guild, c) || !readableIn(guild.id, platform, c)) continue;
+      if (!firstChat) firstChat = c;
+      if (!firstText && c.type === "text") firstText = c;
+      if (lastId && c.id === lastId) lastHit = c;
+      if (defId && c.id === defId) defHit = c;
+    }
+  }
+  return lastHit ?? defHit ?? firstText ?? firstChat;
+}
+
 export async function selectGuild(id: string) {
   const my = ++st.epoch;
+  closeUserCard();
   closeViewer();
   pauseActiveAudio();
-  setUi({ view: id, target: NONE });
   const idx = session.guilds.findIndex((g) => g.id === id);
-  if (idx < 0) return;
-  const platform = guildPlatform(id);
+  if (idx < 0) {
+    setUi({ view: id, target: NONE });
+    return;
+  }
+  const existing = session.guilds[idx];
+  const platform = existing.platform ?? "kook";
   syncActivePlatform(platform);
   const gen = platformGen(platform);
+  if (existing.loaded && session.access[id]?.status === "ready") {
+    const pick = pickChannel(existing, platform);
+    batch(() => {
+      setUi({
+        view: id,
+        target: pick ? { kind: "channel", guildId: id, channelId: pick.id } : NONE,
+      });
+      if (pick) setUi("lastChannel", id, pick.id);
+    });
+    const accessRefresh = refreshAccess(id);
+    const reloaded = reloadChannels(id);
+    if (platform === "kook") void activate(id);
+    else visited.add(id);
+    if (pick) {
+      if (!session.messages[pick.id]) await loadHistory(pick.id);
+      if (my === st.epoch) readCurrent();
+      await reloaded;
+      return;
+    }
+    await Promise.all([accessRefresh, reloaded]);
+    if (my === st.epoch && ui.view === id && ui.target.kind === "none") {
+      const guild = guildById(id);
+      const next = guild ? pickChannel(guild, platform) : undefined;
+      if (next) await selectChannel(next.id);
+    }
+    return;
+  }
+  setUi({ view: id, target: NONE });
   const access = session.access[id]?.status === "ready" ? void refreshAccess(id) : loadAccess(id);
-  if (session.guilds[idx].loaded) void reloadChannels(id);
+  if (existing.loaded) void reloadChannels(id);
   else {
     try {
       const groups = toGroups(await api.channels(id, scopedPlatform(platform)));
       const i = session.guilds.findIndex((g) => g.id === id);
-      if (gen === platformGen(platform) && i >= 0) setSession("guilds", i, { groups, loaded: true, failed: false });
+      if (gen === platformGen(platform) && i >= 0) {
+        batch(() => {
+          setSession("guilds", i, "groups", reconcile(groups, { key: "id" }));
+          setSession("guilds", i, "loaded", true);
+          setSession("guilds", i, "failed", false);
+        });
+      }
     } catch (e) {
       const i = session.guilds.findIndex((g) => g.id === id);
       if (gen === platformGen(platform) && i >= 0) setSession("guilds", i, "failed", true);
@@ -137,13 +199,10 @@ export async function selectGuild(id: string) {
   }
   await access;
   if (my !== st.epoch) return;
-  if (platform === "kook") activate(id);
+  if (platform === "kook") void activate(id);
   else visited.add(id);
-  const guild = session.guilds.find((g) => g.id === id);
-  const allChats = guild ? guild.groups.flatMap((g) => g.channels).filter((c) => canOpenChat(guild, c) && readable(c.id)) : [];
-  const texts = allChats.filter((c) => c.type === "text");
-  const def = session.access[id]?.data?.defaultChannelId;
-  const pick = allChats.find((c) => c.id === ui.lastChannel[id]) ?? (def ? allChats.find((c) => c.id === def) : undefined) ?? texts[0] ?? allChats[0];
+  const guild = guildById(id);
+  const pick = guild ? pickChannel(guild, platform) : undefined;
   if (pick) await selectChannel(pick.id);
 }
 
@@ -165,16 +224,21 @@ export function activate(id: string): Promise<boolean> {
 }
 
 export async function selectChannel(id: string) {
-  const guild = guildOf(id);
-  if (!guild) return;
   const hit = channelById(id);
-  if (!hit || !readable(id) || !canOpenChat(guild, hit.channel)) return;
+  if (!hit) return;
+  const guild = guildById(hit.guildId);
+  if (!guild || !isChatChannel(guild, hit.channel)) return;
+  const platform = guild.platform ?? "kook";
+  if (!readableIn(guild.id, platform, hit.channel) || !canOpenChat(guild, hit.channel)) return;
   const my = ++st.epoch;
+  closeUserCard();
   closeViewer();
   pauseActiveAudio();
-  syncActivePlatform(guild.platform ?? "kook");
-  setUi({ view: guild.id, target: { kind: "channel", guildId: guild.id, channelId: id } });
-  setUi("lastChannel", guild.id, id);
+  syncActivePlatform(platform);
+  batch(() => {
+    setUi({ view: guild.id, target: { kind: "channel", guildId: guild.id, channelId: id } });
+    setUi("lastChannel", guild.id, id);
+  });
   if (!session.messages[id]) await loadHistory(id);
   if (my === st.epoch) readCurrent();
 }
@@ -189,8 +253,12 @@ export async function reloadChannels(guildId: string) {
     const groups = toGroups(await api.channels(guildId, scopedPlatform(platform)));
     const i = session.guilds.findIndex((g) => g.id === guildId);
     if (gen === platformGen(platform) && i >= 0 && channelSeq.get(guildId) === seq) {
-      setSession("guilds", i, { groups, loaded: true, failed: false });
-      leaveHidden();
+      batch(() => {
+        setSession("guilds", i, "groups", reconcile(groups, { key: "id" }));
+        setSession("guilds", i, "loaded", true);
+        setSession("guilds", i, "failed", false);
+      });
+      leaveHidden(guildId);
     }
   } catch {
   }

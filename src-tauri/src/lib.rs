@@ -252,6 +252,7 @@ pub fn run() {
             commands::channel_guild,
             commands::emojis,
             commands::members,
+            commands::user_profile,
             commands::subscribe_members,
             commands::messages,
             commands::messages_after,

@@ -7,8 +7,10 @@ mod im;
 mod message;
 #[cfg(test)]
 mod tests;
+mod user;
 mod voice;
 
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{self, HeaderMap, HeaderValue};
@@ -59,6 +61,19 @@ pub(crate) fn allowed_host(host: &str) -> Option<&'static str> {
     ALLOWED_HOSTS.iter().copied().find(|&h| h == host)
 }
 
+static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_client() -> AppResult<reqwest::Client> {
+    if let Some(client) = SHARED_HTTP.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok(SHARED_HTTP.get_or_init(|| built).clone())
+}
+
 #[derive(Clone)]
 pub(crate) struct OopzApi {
     http: reqwest::Client,
@@ -107,12 +122,8 @@ impl OopzApi {
         device_id: String,
         auth: Option<(String, String)>,
     ) -> AppResult<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
         Ok(Self {
-            http,
+            http: shared_client()?,
             base_url,
             device_id,
             auth,

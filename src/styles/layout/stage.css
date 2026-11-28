@@ -1,9 +1,10 @@
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.room-header { flex: none; display: flex; align-items: center; height: 70px; margin: 0 24px; line-height: 22px; }
-.room-header .hash { margin-right: 8px; }
-.room-header .title { font-weight: 700; white-space: nowrap; }
-.room-header .topic { flex: 1; min-width: 0; margin-left: 12px; font-size: 12px; color: var(--c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.room-header .tools { display: flex; gap: 8px; margin-left: 12px; }
+.room-header { flex: none; display: flex; align-items: center; height: 70px; margin: 0 24px; line-height: 22px; min-width: 0; }
+.room-header .hash { flex: none; margin-right: 8px; }
+.room-header .title { flex: 0 1 auto; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-header .platform-tag { margin-left: 6px; }
+.room-header .topic { flex: 1 1 0%; min-width: 0; margin-left: 12px; font-size: 12px; color: var(--c-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-header .tools { flex: none; display: flex; gap: 8px; margin-left: 12px; }
 
 .stage-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .stage-row { flex: 1; min-height: 0; display: flex; gap: 4px; }
@@ -122,7 +123,6 @@
 .msg-system-mark { position: absolute; left: 0; top: 2px; width: 60px; height: 24px; display: flex; align-items: center; justify-content: center; color: var(--c-text-3); }
 .msg-infos { display: flex; align-items: center; height: 20px; }
 .msg-name { font-weight: 700; line-height: 20px; cursor: pointer; }
-.msg-name:hover { text-decoration: underline; }
 .msg-time { margin-left: 5px; font-size: 12px; line-height: 18px; color: var(--c-text-3); }
 .msg-content { font-size: 16px; line-height: 24px; word-break: break-word; overflow-wrap: anywhere; min-width: 0; }
 .msg-content code { padding: 0 4px; border-radius: 4px; background: var(--c-hover); font-size: 14px; font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -177,9 +177,11 @@ button.quote:hover { background: var(--c-fill); }
 .send-wrap .right { display: flex; gap: 8px; margin-left: 8px; }
 
 .members { width: 241px; flex: none; overflow-y: auto; padding-bottom: 12px; }
-.member-title { padding: 16px 0 0 24px; margin-bottom: 2px; font-size: 14px; line-height: 18px; }
+.member-title { display: flex; align-items: center; gap: 4px; padding: 16px 12px 0 24px; margin-bottom: 2px; font-size: 14px; line-height: 18px; }
+.member-title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-title-count { flex: none; white-space: nowrap; }
 .member { display: flex; align-items: center; margin: 0 4px 2px 12px; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
-.member:hover { background: var(--c-hover); }
+.member:hover { background: var(--c-hover); --avatar-cutout: var(--c-hover-solid); }
 .member.offline { opacity: .4; }
 .member .info { flex: 1; margin-left: 8px; min-width: 0; }
 .member .nm { font-size: 14px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

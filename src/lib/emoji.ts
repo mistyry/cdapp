@@ -78,6 +78,39 @@ export function hasPrivateUse(str: string): boolean {
   return false;
 }
 
+export type OopzPlainPart =
+  | { t: "text"; v: string }
+  | { t: "oopz-emj"; hex: string; name: string };
+
+export function splitOopzPlain(src: string): OopzPlainPart[] {
+  const s = String(src ?? "").replace(/\r\n?/g, "\n");
+  const out: OopzPlainPart[] = [];
+  let buf = "";
+  let i = 0;
+  while (i < s.length) {
+    const cp = s.codePointAt(i);
+    if (cp !== undefined && isOopzPuaCp(cp)) {
+      if (buf) {
+        out.push({ t: "text", v: buf });
+        buf = "";
+      }
+      out.push({ t: "oopz-emj", hex: cp.toString(16), name: oopzPuaName(cp) });
+      i += cp > 0xffff ? 2 : 1;
+      continue;
+    }
+    if (cp !== undefined && isPrivateUseCp(cp)) {
+      buf += "[表情]";
+      i += cp > 0xffff ? 2 : 1;
+      continue;
+    }
+    const step = cp !== undefined && cp > 0xffff ? 2 : 1;
+    buf += s.slice(i, i + step);
+    i += step;
+  }
+  if (buf) out.push({ t: "text", v: buf });
+  return out;
+}
+
 export type Token = { t: "text"; v: string } | { t: "emj"; name: string; id: string };
 
 const CUSTOM_EMOJI_ID = /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64}){1,2}$/;

@@ -21,6 +21,14 @@ pub fn id_str(v: Option<&Value>) -> Option<String> {
     id_of(v)
 }
 
+#[must_use]
+pub fn is_mobile_os(os: &str) -> bool {
+    matches!(
+        os.trim().to_ascii_lowercase().as_str(),
+        "ios" | "android" | "mobile" | "iphone" | "ipad"
+    )
+}
+
 pub(super) fn id_of(v: Option<&Value>) -> Option<String> {
     let s = match v? {
         Value::String(s) => s.clone(),

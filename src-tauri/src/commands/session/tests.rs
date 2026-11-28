@@ -420,6 +420,7 @@ async fn oopz_restore_serialized_serializes_concurrent_restores() {
 
 #[tokio::test]
 async fn kook_logout_preserves_active_oopz_voice_slot() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     let session = crate::voice::VoiceSession::spawn(
         crate::platform::Platform::Oopz,

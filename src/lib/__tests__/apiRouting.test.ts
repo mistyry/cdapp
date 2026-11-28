@@ -191,3 +191,29 @@ test("活动状态偏好与状态命令按约定命名透传参数", async () =>
     ["activity_delete_custom_game", { processName: "code" }],
   ]);
 });
+
+test("userProfile 透传上下文并隔离多平台未认证回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  await api.userProfile("1001");
+  await api.userProfile("1001", { guildId: "g1" });
+  await api.userProfile("hex-u1", { guildId: "area-1", platform: "oopz" });
+  await api.userProfile("hex-u2", { platform: "oopz" });
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["user_profile", { userId: "1001" }],
+    ["user_profile", { userId: "1001", guildId: "g1" }],
+    ["user_profile", { userId: "hex-u1", guildId: "area-1", platform: "oopz" }],
+    ["user_profile", { userId: "hex-u2", platform: "oopz" }],
+  ]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 资料 401" });
+  await expect(api.userProfile("hex-u1", { platform: "oopz" })).rejects.toBeDefined();
+  nextError = JSON.stringify({ kind: "unauthorized", message: "KOOK 资料 401" });
+  await expect(api.userProfile("1001")).rejects.toBeDefined();
+  expect(oopzHits).toEqual(["OOPZ 资料 401"]);
+  expect(kookHits).toEqual(["KOOK 资料 401"]);
+});

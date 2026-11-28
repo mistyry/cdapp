@@ -264,12 +264,29 @@ export function toLive(r: Raw | null | undefined): LiveInfo | undefined {
 
 export function toGroups(list: ChannelDto[]): Group[] {
   const byLevel = (a: ChannelDto, b: ChannelDto) => a.level - b.level;
-  const cats = new Map(list.filter((c) => c.kind === "category").map((c) => [c.id, c]));
-  const roots = list.filter((c) => c.kind === "category" || !c.parentId || !cats.has(c.parentId)).sort(byLevel);
+  const cats = new Map<string, ChannelDto>();
+  const childrenByParent = new Map<string, ChannelDto[]>();
+  for (const c of list) {
+    if (c.kind === "category") cats.set(c.id, c);
+  }
+  const roots: ChannelDto[] = [];
+  for (const c of list) {
+    if (c.kind === "category" || !c.parentId || !cats.has(c.parentId)) {
+      roots.push(c);
+    } else {
+      let arr = childrenByParent.get(c.parentId);
+      if (!arr) {
+        arr = [];
+        childrenByParent.set(c.parentId, arr);
+      }
+      arr.push(c);
+    }
+  }
+  roots.sort(byLevel);
   const groups: Group[] = [];
   for (const r of roots) {
     if (r.kind === "category") {
-      const children = list.filter((c) => c.kind !== "category" && c.parentId === r.id).sort(byLevel);
+      const children = (childrenByParent.get(r.id) ?? []).sort(byLevel);
       groups.push({ id: r.id, name: r.name, channels: children.map(toChannel) });
       continue;
     }

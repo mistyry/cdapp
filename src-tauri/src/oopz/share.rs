@@ -71,6 +71,13 @@ impl OopzShareSignaling {
             } else {
                 cid.clone()
             };
+            let person_type = str_val(item.get("personType"));
+            let bot = item
+                .get("isRobot")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || person_type.eq_ignore_ascii_case("ROBOT");
+            let system = person_type.eq_ignore_ascii_case("SERVICE");
             if !uid.is_empty() {
                 self.cache.remember_person(CachedPerson {
                     uid: uid.clone(),
@@ -78,6 +85,8 @@ impl OopzShareSignaling {
                     common_id: cid,
                     name,
                     avatar,
+                    bot,
+                    system,
                 });
             }
             if uid == liver && !resolved.is_empty() {

@@ -307,6 +307,8 @@ async fn hydrates_empty_url_attachments_and_audio_details() {
         common_id: "1".into(),
         name: "甲".into(),
         avatar: String::new(),
+        bot: false,
+        system: false,
     });
     let data = json!({
         "messages": [

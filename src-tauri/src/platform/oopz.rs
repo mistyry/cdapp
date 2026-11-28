@@ -1,11 +1,18 @@
 mod dm;
+#[cfg(test)]
+mod dm_tests;
 mod folders;
 mod gateway;
 mod guild;
+#[cfg(test)]
+mod guild_tests;
 mod hydrate;
 mod message;
 mod meta;
 mod parse;
+mod profile;
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -22,7 +29,7 @@ use super::{
     AccountGuard, AccountGuardCheck, Asset, Channel, ChannelUnread, DmChat, DmPage, DmSent,
     EmojiSet, GuildAccess, GuildFolderEntry, GuildMutes, History, MemberPage, MessageContext,
     MessageLocation, MuteKind, Platform, PlatformBackend, PreparedVoice, UploadProgress,
-    VoiceStarter,
+    UserProfile, VoiceStarter,
 };
 #[cfg(windows)]
 use super::{PreparedShare, PreparedWatch};
@@ -142,6 +149,15 @@ impl PlatformBackend for OopzBackend {
         page: u32,
     ) -> AppResult<MemberPage> {
         guild::members(state, guild_id, page).await
+    }
+
+    async fn user_profile(
+        &self,
+        state: &Mutex<AppState>,
+        user_id: &str,
+        guild_id: Option<&str>,
+    ) -> AppResult<UserProfile> {
+        profile::user_profile(state, user_id, guild_id).await
     }
 
     async fn subscribe_members(

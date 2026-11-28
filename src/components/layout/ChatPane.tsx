@@ -1,12 +1,13 @@
-import { For, Match, Show, Switch, createEffect, createSignal, on } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js";
 import CirclePlus from "lucide-solid/icons/circle-plus";
 import FileText from "lucide-solid/icons/file-text";
 import Image from "lucide-solid/icons/image";
 import Smile from "lucide-solid/icons/face-slightly-smiling";
 import Users from "lucide-solid/icons/users";
 import X from "lucide-solid/icons/x";
-import { canSend, cancelUpload, dmKey, dmOf, dmPlatform, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
+import { accessState, canSend, cancelUpload, channelById, dmKey, dmOf, dmPlatform, guildById, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
+import { anchorOf, openUserCard } from "../../stores/userCard";
 import MessageList from "../message/MessageList";
 import EmojiInput, { type EmojiInputApi } from "../message/EmojiInput";
 import EmojiPicker from "../message/EmojiPicker";
@@ -16,12 +17,13 @@ import { MessageSkeleton } from "../common/Skeleton";
 import { sizeText } from "../../lib/content";
 
 export default function ChatPane() {
-  const channel = () => {
+  const channel = createMemo(() => {
     const t = ui.target;
     if (t.kind !== "channel") return undefined;
-    return session.guilds.find((g) => g.id === t.guildId)?.groups.flatMap((x) => x.channels).find((c) => c.id === t.channelId);
-  };
-  const currentGuild = () => session.guilds.find((x) => x.id === ui.view);
+    const hit = channelById(t.channelId);
+    return hit && hit.guildId === t.guildId ? hit.channel : undefined;
+  });
+  const currentGuild = createMemo(() => guildById(ui.view));
   const channelPlatformNow = () => {
     if (ui.target.kind === "dm") return dmPlatform(ui.target.chatId);
     if (ui.target.kind === "channel") return guildPlatform(ui.target.guildId);
@@ -47,7 +49,7 @@ export default function ChatPane() {
     }
     if (!g) return session.guilds.length ? "" : session.oopz && !session.me ? "尚未加入任何域" : "尚未加入任何服务器";
     if (g.failed) return <>频道加载失败 <button class="retry" onClick={() => selectGuild(g.id)}>重试</button></>;
-    return g.loaded ? "没有可用的文字频道" : <MessageSkeleton />;
+    return !g.loaded || accessState(g.id) === "loading" ? <MessageSkeleton /> : "没有可用的文字频道";
   };
   const outbox = () => session.outbox[currentMsgKey()] ?? [];
   const submit = () => {
@@ -197,10 +199,39 @@ export default function ChatPane() {
   const dmView = (code: string) => {
     const d = () => dmOf(code)?.target;
     const name = () => (d() ? d()!.nickname || d()!.username || "未知用户" : "私信");
+    const openDmTargetCard = (el: HTMLElement) => {
+      const target = d();
+      if (!target?.id) return;
+      const plat = dmPlatform(code);
+      void openUserCard({
+        userId: target.id,
+        platform: plat,
+        anchor: anchorOf(el),
+        trigger: el,
+        fromDmHeader: true,
+        seed: {
+          id: target.id,
+          username: target.username,
+          nickname: target.nickname,
+          identifyNum: target.identifyNum,
+          publicId: plat === "oopz" ? target.identifyNum : target.identifyNum ? `#${target.identifyNum}` : "",
+          avatar: target.avatar,
+          online: target.online,
+          mobileOnline: target.online && Boolean(target.mobileOnline),
+          bot: target.bot,
+          system: target.system,
+        },
+      });
+    };
     return (
       <>
         <header class="room-header">
-          <span class="title">{name()}</span>
+          <Show when={d()?.id} fallback={<span class="title">{name()}</span>}>
+            <button type="button" class="title dm-header-user" aria-label={`查看 ${name()} 的资料`} onClick={(e) => openDmTargetCard(e.currentTarget)}>
+              {name()}
+            </button>
+          </Show>
+          <Show when={dmOf(code)}>{(chat) => <span class="platform-tag">{(chat().platform ?? "kook") === "oopz" ? "OOPZ" : "KOOK"}</span>}</Show>
           <Show when={d()?.identifyNum}><span class="topic">#{d()!.identifyNum}</span></Show>
         </header>
         <MessageList

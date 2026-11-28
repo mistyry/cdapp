@@ -111,10 +111,60 @@ export type LiveInfo = { resolution: number; frameRate: number; startTime: numbe
 
 export type MemberDto = {
   id: string; username: string; nickname: string; identifyNum: string; avatar: string;
-  online: boolean; bot: boolean; roles: number[]; color: number; pid?: string; commonId?: string;
+  online: boolean; mobileOnline?: boolean; bot: boolean; roles: number[]; color: number; pid?: string; commonId?: string;
   activity?: MemberActivity | null;
+  hoistRoleId?: number; hoistRoleName?: string;
 };
-export type MemberPageDto = { items: MemberDto[]; page: number; pageTotal: number; total: number; online: number; offline: number };
+export type MemberPageDto = {
+  items: MemberDto[]; page: number; pageTotal: number; total: number; online: number; offline: number;
+  groupCounts?: Record<string, number>;
+};
+
+export type UserProfileActivityDto = {
+  kind: ActivityKind;
+  name: string;
+  detail?: string;
+  icon?: string;
+  elapsed?: string;
+  startedAt?: number;
+};
+
+export type UserProfileRoleDto = {
+  id: number;
+  name: string;
+  color?: number;
+  position: number;
+};
+
+export type UserProfileGuildDto = {
+  guildId: string;
+  inGuild?: boolean;
+  isOwner?: boolean;
+  roles?: UserProfileRoleDto[];
+  roleIds?: number[];
+  joinedAt?: number;
+};
+
+export type UserProfileDto = {
+  id: string;
+  platform: Platform;
+  username: string;
+  nickname?: string;
+  identifyNum?: string;
+  publicId?: string;
+  avatar?: string;
+  banner?: string;
+  online: boolean;
+  mobileOnline?: boolean;
+  bot?: boolean;
+  system?: boolean;
+  deleted?: boolean;
+  bio?: string;
+  region?: string;
+  joinedPlatformText?: string;
+  activity?: UserProfileActivityDto | null;
+  guild?: UserProfileGuildDto | null;
+};
 
 export type HistoryPage = { items: Raw[]; end: boolean };
 
@@ -122,7 +172,7 @@ export type UnreadDto = { guildId: string; channelId: string; unread: boolean; m
 
 export type MessageLocation = { id: string; channelId: string; createAt: number };
 
-export type DmUserDto = { id: string; username: string; nickname: string; identifyNum: string; avatar: string; online: boolean; bot: boolean; system: boolean };
+export type DmUserDto = { id: string; username: string; nickname: string; identifyNum: string; avatar: string; online: boolean; mobileOnline?: boolean; bot: boolean; system: boolean };
 export type DmChatDto = { code: string; target: DmUserDto; preview: string; latestAt: number; readAt: number; unread: number; platform?: Platform };
 export type DmPageDto = { items: DmChatDto[]; page: number; pageTotal: number; total: number };
 
@@ -264,6 +314,8 @@ export const api = {
   emojis: (platform?: Platform) => invokePlatform<EmojiSetDto>(platform, "emojis"),
   members: (guildId: string, channelId: string | undefined, page: number, platform?: Platform) =>
     invokePlatform<MemberPageDto>(platform, "members", { guildId, channelId, page }),
+  userProfile: (userId: string, ctx?: { guildId?: string; platform?: Platform }) =>
+    invokePlatform<UserProfileDto>(ctx?.platform, "user_profile", withOptional({ userId }, { guildId: ctx?.guildId })),
   subscribeMembers: (channelId: string, start: number, end: number, platform?: Platform) =>
     invokePlatform<void>(platform, "subscribe_members", { channelId, start, end }),
   messages: (channelId: string, before?: string, ctx?: { guildId?: string; platform?: Platform }) =>

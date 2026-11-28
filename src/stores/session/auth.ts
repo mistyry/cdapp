@@ -6,6 +6,7 @@ import { clearAgoraFallback, loadPeerVolumes, resetVoice, voice } from "../voice
 import { loadShareAudio, resetShareAudio } from "../share";
 import { DM_VIEW, loadStageCollapsed, NONE, resetUi, setUi, ui } from "../ui";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
+import { closeUserCard, resetUserCard } from "../userCard";
 import { resetAccess } from "./access";
 import { remember, toUser } from "./convert";
 import { dmOf, loadDms, resetDm } from "./dm";
@@ -155,6 +156,7 @@ export async function enter(meRaw?: Raw) {
     remember(me);
     kookEnteredAccount = gen;
     clearAgoraFallback();
+    resetUserCard("kook");
     setSession({ me, phase: "ready", notice: null, error: null, loginTarget: null });
     void loadOpenFolders("kook", me.id);
     if (session.oopz) void loadRailOrder();
@@ -205,6 +207,7 @@ export function setOopzSession(profile: OopzProfile) {
   oopzEnteredAccount = -1;
   st.oopzLoadedUid = "";
   clearAgoraFallback();
+  resetUserCard("oopz");
   rememberOopz(profile);
   setSession({ oopz: profile, oopzNotice: null, error: null });
 }
@@ -239,6 +242,7 @@ export async function enterWorkspace() {
 }
 
 export function openPlatformLogin(target: "kook" | "oopz") {
+  closeUserCard();
   closeViewer();
   pauseActiveAudio();
   setUi("settings", null);
@@ -246,6 +250,7 @@ export function openPlatformLogin(target: "kook" | "oopz") {
 }
 
 function resetAllSessionStores(keepSettings = false) {
+  resetUserCard();
   forgetAccountCache();
   dropSubscription();
   stopListeners();
@@ -309,6 +314,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
   forgetAccountCache();
   dropSubscription();
   clearActivityStatus("kook");
+  resetUserCard("kook");
 
   const oopzGuilds = session.guilds.filter((g) => g.platform === "oopz");
   const oopzIds = new Set(oopzGuilds.map((g) => g.id));
@@ -363,6 +369,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
 }
 
 function clearOopzData() {
+  resetUserCard("oopz");
   closeViewer();
   pauseActiveAudio();
   clearActivityStatus(session.me ? "oopz" : undefined);

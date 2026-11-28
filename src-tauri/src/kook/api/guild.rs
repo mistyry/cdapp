@@ -1,5 +1,10 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use reqwest::Method;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use super::super::emoji;
 use super::super::model::{
@@ -9,6 +14,125 @@ use super::Api;
 use crate::error::{AppError, AppResult};
 
 const MAX_CHANNEL_PAGES: u32 = 100;
+const VIEW_CHANNELS: u8 = 1;
+const VIEW_ACCESS: u8 = 2;
+
+type GuildViewKey = (String, Option<[u8; 32]>, String);
+type GuildViewOutcome = Option<Option<Arc<Value>>>;
+
+struct InflightSlot {
+    seq: u64,
+    mask: u8,
+    tx: watch::Sender<GuildViewOutcome>,
+}
+
+#[derive(Default)]
+struct GuildViewPool {
+    next_seq: u64,
+    inflight: HashMap<GuildViewKey, InflightSlot>,
+}
+
+static GUILD_VIEWS: OnceLock<Mutex<GuildViewPool>> = OnceLock::new();
+
+fn guild_view_pool() -> &'static Mutex<GuildViewPool> {
+    GUILD_VIEWS.get_or_init(|| Mutex::new(GuildViewPool::default()))
+}
+
+fn token_digest(token: Option<&str>) -> Option<[u8; 32]> {
+    token.map(|t| Sha256::digest(t.as_bytes()).into())
+}
+
+pub(crate) fn clear_guild_view_pool() {
+    if let Ok(mut pool) = guild_view_pool().lock() {
+        pool.inflight.clear();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn guild_view_inflight_count() -> usize {
+    guild_view_pool()
+        .lock()
+        .map_or(0, |pool| pool.inflight.len())
+}
+
+#[cfg(test)]
+pub(super) fn guild_view_inflight_mask(base: &str, token: Option<&str>, guild_id: &str) -> u8 {
+    let key = (base.to_owned(), token_digest(token), guild_id.to_owned());
+    guild_view_pool()
+        .lock()
+        .ok()
+        .and_then(|pool| pool.inflight.get(&key).map(|slot| slot.mask))
+        .unwrap_or(0)
+}
+
+struct InflightGuard {
+    key: GuildViewKey,
+    seq: u64,
+    tx: Option<watch::Sender<GuildViewOutcome>>,
+}
+
+impl InflightGuard {
+    fn finish(mut self, value: Arc<Value>) {
+        if let Ok(mut pool) = guild_view_pool().lock()
+            && pool
+                .inflight
+                .get(&self.key)
+                .is_some_and(|e| e.seq == self.seq)
+        {
+            pool.inflight.remove(&self.key);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(Some(value)));
+        }
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            if let Ok(mut pool) = guild_view_pool().lock()
+                && pool
+                    .inflight
+                    .get(&self.key)
+                    .is_some_and(|e| e.seq == self.seq)
+            {
+                pool.inflight.remove(&self.key);
+            }
+            let _ = tx.send(Some(None));
+        }
+    }
+}
+
+enum ViewLookup {
+    Wait(watch::Receiver<GuildViewOutcome>),
+    Lead(InflightGuard),
+}
+
+fn lookup_guild_view(key: GuildViewKey, caller_bit: u8) -> Option<ViewLookup> {
+    let mut pool = guild_view_pool().lock().ok()?;
+    if let Some(slot) = pool.inflight.get_mut(&key)
+        && (slot.mask & caller_bit) == 0
+    {
+        slot.mask |= caller_bit;
+        return Some(ViewLookup::Wait(slot.tx.subscribe()));
+    }
+    pool.next_seq = pool.next_seq.wrapping_add(1);
+    let seq = pool.next_seq;
+    let (tx, _rx) = watch::channel(None);
+    pool.inflight.insert(
+        key.clone(),
+        InflightSlot {
+            seq,
+            mask: caller_bit,
+            tx: tx.clone(),
+        },
+    );
+    Some(ViewLookup::Lead(InflightGuard {
+        key,
+        seq,
+        tx: Some(tx),
+    }))
+}
 
 fn merged(pages: impl IntoIterator<Item = Vec<Value>>) -> Vec<Channel> {
     let (list, skipped) = merge_channels(pages);
@@ -52,8 +176,42 @@ impl Api {
         self.post("/api/v3/guild/sort", &body).await.map(drop)
     }
 
+    async fn guild_view(&self, guild_id: &str, caller_bit: u8) -> AppResult<Arc<Value>> {
+        let key = (
+            self.base.clone(),
+            token_digest(self.token.as_deref()),
+            guild_id.to_owned(),
+        );
+        match lookup_guild_view(key, caller_bit) {
+            Some(ViewLookup::Wait(mut rx)) => {
+                loop {
+                    if let Some(outcome) = rx.borrow_and_update().clone() {
+                        if let Some(val) = outcome {
+                            return Ok(val);
+                        }
+                        break;
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Arc::new(
+                    self.get("/api/v2/guild/view", &[("id", guild_id)]).await?,
+                ))
+            }
+            Some(ViewLookup::Lead(guard)) => {
+                let data = Arc::new(self.get("/api/v2/guild/view", &[("id", guild_id)]).await?);
+                guard.finish(Arc::clone(&data));
+                Ok(data)
+            }
+            None => Ok(Arc::new(
+                self.get("/api/v2/guild/view", &[("id", guild_id)]).await?,
+            )),
+        }
+    }
+
     pub async fn channels(&self, guild_id: &str) -> AppResult<Vec<Channel>> {
-        let view = self.get("/api/v2/guild/view", &[("id", guild_id)]).await?;
+        let view = self.guild_view(guild_id, VIEW_CHANNELS).await?;
         if let Some(list) = channels_of_view(&view) {
             return Ok(list);
         }
@@ -95,7 +253,7 @@ impl Api {
     }
 
     pub async fn guild_access(&self, guild_id: &str) -> AppResult<GuildAccess> {
-        let data = self.get("/api/v2/guild/view", &[("id", guild_id)]).await?;
+        let data = self.guild_view(guild_id, VIEW_ACCESS).await?;
         GuildAccess::from_raw(&data).map_err(AppError::Format)
     }
 

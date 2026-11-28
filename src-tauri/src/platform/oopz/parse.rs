@@ -42,6 +42,13 @@ pub(super) fn bool_field(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+pub(super) fn parse_person_flags(v: &Value) -> (bool, bool) {
+    let person_type = str_field(v, "personType");
+    let bot = bool_field(v, "isRobot") || person_type.eq_ignore_ascii_case("ROBOT");
+    let system = person_type.eq_ignore_ascii_case("SERVICE");
+    (bot, system)
+}
+
 fn id_list(v: &Value, key: &str) -> Vec<i64> {
     v.get(key)
         .and_then(Value::as_array)
@@ -349,6 +356,8 @@ pub(super) struct PersonSummary {
     pub(super) pid: String,
     pub(super) common_id: String,
     pub(super) avatar: String,
+    pub(super) bot: bool,
+    pub(super) system: bool,
 }
 
 pub(super) fn build_person_map(data: Option<Value>) -> HashMap<String, PersonSummary> {
@@ -366,6 +375,7 @@ pub(super) fn build_person_map(data: Option<Value>) -> HashMap<String, PersonSum
             let cid = str_field(&p, "userCommonId");
             if cid.is_empty() { pid.clone() } else { cid }
         };
+        let (bot, system) = parse_person_flags(&p);
         map.insert(
             uid,
             PersonSummary {
@@ -373,6 +383,8 @@ pub(super) fn build_person_map(data: Option<Value>) -> HashMap<String, PersonSum
                 pid,
                 common_id,
                 avatar: str_field(&p, "avatar"),
+                bot,
+                system,
             },
         );
     }
@@ -470,6 +482,8 @@ pub(super) fn cache_person_map(
             common_id: p.common_id.clone(),
             name,
             avatar: p.avatar.clone(),
+            bot: p.bot,
+            system: p.system,
         });
     }
 }

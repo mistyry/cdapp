@@ -1,4 +1,5 @@
 use super::dm::dm_delete_result;
+use super::user::valid_user_id;
 use super::voice::golive_active;
 use super::*;
 
@@ -130,7 +131,7 @@ fn personal_emoji_detection() {
     assert!(!super::is_personal_emoji("👍"));
 }
 
-async fn read_http_request(
+pub(super) async fn read_http_request(
     sock: &mut tokio::net::TcpStream,
 ) -> (String, String, Vec<(String, String)>, Vec<u8>) {
     use tokio::io::AsyncReadExt;
@@ -399,4 +400,14 @@ async fn custom_game_endpoints_send_expected_methods_and_payloads() {
 
     assert_eq!(reqs[2].0, "DELETE");
     assert_eq!(reqs[2].1, "/api/v2/games/3287666");
+}
+
+#[test]
+fn valid_user_id_rejects_path_traversal_and_percent() {
+    assert_eq!(valid_user_id(" 12345 ").unwrap(), "12345");
+    for bad in [
+        "", "   ", ".", "..", " .. ", "12%2f34", "a/b", "a?b", "a#b", "a\\b", "a b",
+    ] {
+        assert!(valid_user_id(bad).is_err(), "expected invalid: {bad:?}");
+    }
 }

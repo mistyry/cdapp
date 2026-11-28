@@ -125,16 +125,27 @@ fn normalizes_official_stickers_hit_miss_and_mixed() {
     assert_eq!(mixed_official["oopzStickers"]["024"]["url"], official_url);
 }
 
+fn test_person(uid: &str, pid: &str, name: &str, avatar: &str) -> CachedPerson {
+    CachedPerson {
+        uid: uid.into(),
+        pid: pid.into(),
+        common_id: pid.into(),
+        name: name.into(),
+        avatar: avatar.into(),
+        bot: false,
+        system: false,
+    }
+}
+
 #[test]
 fn preserves_mixed_text_multi_image_and_bot_mentions() {
     let cache = OopzCache::default();
-    cache.remember_person(CachedPerson {
-        uid: "u-target".into(),
-        pid: "1".into(),
-        common_id: "1".into(),
-        name: "队友甲".into(),
-        avatar: "https://cdn.oopz.cn/av.png".into(),
-    });
+    cache.remember_person(test_person(
+        "u-target",
+        "1",
+        "队友甲",
+        "https://cdn.oopz.cn/av.png",
+    ));
 
     let mixed = normalize_oopz_message(
         &json!({
@@ -241,6 +252,8 @@ fn preserves_video_metadata_cards_and_gateway_extras() {
         common_id: "1".into(),
         name: "队友甲".into(),
         avatar: String::new(),
+        bot: false,
+        system: false,
     });
     let video_msg = normalize_oopz_message(
         &json!({
@@ -321,6 +334,8 @@ fn edit_frame_hydrates_mentions_embeds_stickers_and_text_single_media_maps_kind(
         common_id: "2".into(),
         name: "编辑提及".into(),
         avatar: "https://cdn.oopz.cn/u.png".into(),
+        bot: false,
+        system: false,
     });
     cache.set_official_stickers(vec![CachedSticker {
         id: "024".into(),

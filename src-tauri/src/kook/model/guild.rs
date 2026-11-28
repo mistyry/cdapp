@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use super::{
-    GuildAccess, LiveInfo, Member, MemberPage, Role, VoiceUser, bits_of, id_of, int_of, kind_name,
+    GuildAccess, LiveInfo, Member, MemberPage, Role, VoiceUser, bits_of, id_of, int_of,
+    is_mobile_os, kind_name,
 };
 use crate::platform::types::{ActivityKind, MemberActivity};
 
@@ -142,6 +145,22 @@ fn kook_activity(v: &Value) -> Option<MemberActivity> {
     None
 }
 
+fn parse_hoist_info(v: Option<&Value>) -> (Option<i64>, String) {
+    let Some(obj) = v.filter(|x| x.is_object()) else {
+        return (None, String::new());
+    };
+    let Some(role_id) = int_of(obj.get("role_id")).filter(|&id| id != 0) else {
+        return (None, String::new());
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    (Some(role_id), name)
+}
+
 impl Member {
     #[must_use]
     pub fn from_raw(v: &Value) -> Option<Self> {
@@ -152,6 +171,12 @@ impl Member {
                 .to_owned()
         };
         let online = v.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let mobile_online = online && is_mobile_os(&s("os"));
+        let (hoist_role_id, hoist_role_name) = if online {
+            parse_hoist_info(v.get("hoist_info"))
+        } else {
+            (None, String::new())
+        };
         Some(Self {
             id: id_of(v.get("id"))?,
             username: s("username"),
@@ -159,6 +184,7 @@ impl Member {
             identify_num: s("identify_num"),
             avatar: s("avatar"),
             online,
+            mobile_online,
             bot: v.get("bot").and_then(Value::as_bool).unwrap_or(false),
             roles: v
                 .get("roles")
@@ -171,6 +197,8 @@ impl Member {
             pid: String::new(),
             common_id: String::new(),
             activity: online.then(|| kook_activity(v)).flatten(),
+            hoist_role_id,
+            hoist_role_name,
         })
     }
 }
@@ -202,6 +230,7 @@ impl MemberPage {
                 total,
                 online,
                 offline,
+                group_counts: BTreeMap::new(),
             });
         }
         let Some(Value::Array(items)) = data.get("items") else {
@@ -222,6 +251,7 @@ impl MemberPage {
                 .get("offline_count")
                 .map_or_else(|| total.saturating_sub(online), |v| num(Some(v))),
             items,
+            group_counts: BTreeMap::new(),
         })
     }
 }

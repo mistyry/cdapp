@@ -1,6 +1,7 @@
 use super::{
     AppError, AppState, Mutex, VoiceSlot, reset, resolve_platform, resolve_platform_for_channel,
     resolve_platform_for_dm, resolve_platform_for_guild, resolve_platform_for_message,
+    resolve_platform_for_user,
 };
 
 #[test]
@@ -211,6 +212,61 @@ fn resolve_platform_routes_single_and_dual_accounts_by_context() {
     );
     assert_eq!(
         resolve_platform_for_dm(&s, Some("dm01"), None, None, None).unwrap(),
+        Platform::Oopz
+    );
+}
+
+#[test]
+fn resolve_platform_for_user_routes_by_guild_user_and_explicit() {
+    use crate::oopz::auth::{OopzCredential, OopzSession};
+    use crate::platform::Platform;
+
+    let s = Mutex::new(AppState {
+        token: Some("t1".into()),
+        active_platform: Some(Platform::Kook),
+        oopz: Some(OopzSession {
+            cred: OopzCredential {
+                uid: "u1".into(),
+                signature: "sig".into(),
+                device_id: "dev".into(),
+                ..Default::default()
+            },
+        }),
+        ..AppState::default()
+    });
+    s.lock()
+        .unwrap()
+        .oopz_cache
+        .set_areas(vec!["01AREA".into()]);
+
+    assert_eq!(
+        resolve_platform_for_user(&s, "1009115759", Some("3671191068723083"), None).unwrap(),
+        Platform::Kook
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, "9f5f0908ee7f4e67a98b687174645d23", Some("01AREA"), None)
+            .unwrap(),
+        Platform::Oopz
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, "9f5f0908ee7f4e67a98b687174645d23", None, None).unwrap(),
+        Platform::Oopz
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, "1009115759", None, None).unwrap(),
+        Platform::Kook
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, "1009115759", None, Some(Platform::Oopz)).unwrap(),
+        Platform::Oopz
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, " 9f5f0908ee7f4e67a98b687174645d23 ", Some("  "), None)
+            .unwrap(),
+        Platform::Oopz
+    );
+    assert_eq!(
+        resolve_platform_for_user(&s, " 1009115759 ", Some(" 01AREA "), None).unwrap(),
         Platform::Oopz
     );
 }
