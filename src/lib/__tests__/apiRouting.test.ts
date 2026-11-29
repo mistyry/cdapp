@@ -1,4 +1,4 @@
-import { beforeEach, expect, mock, test } from "bun:test";
+import { beforeAll, beforeEach, expect, mock, test } from "bun:test";
 
 type Call = { cmd: string; args: unknown; options?: { headers?: Record<string, string> } };
 const calls: Call[] = [];
@@ -6,20 +6,26 @@ let nextError: unknown = null;
 
 class MockChannel {}
 
-mock.module("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args: unknown, options?: { headers?: Record<string, string> }) => {
-    calls.push({ cmd, args, options });
-    if (nextError !== null) {
-      const e = nextError;
-      nextError = null;
-      return Promise.reject(e);
-    }
-    return Promise.resolve({ url: "https://cdn/img.png", id: "m1", code: "c1", createAt: 1 });
-  },
-  Channel: MockChannel,
-}));
+function installApiMocks() {
+  mock.module("@tauri-apps/api/core", () => ({
+    invoke: (cmd: string, args: unknown, options?: { headers?: Record<string, string> }) => {
+      calls.push({ cmd, args, options });
+      if (nextError !== null) {
+        const e = nextError;
+        nextError = null;
+        return Promise.reject(e);
+      }
+      return Promise.resolve({ url: "https://cdn/img.png", id: "m1", code: "c1", createAt: 1 });
+    },
+    Channel: MockChannel,
+  }));
+}
+
+installApiMocks();
 
 const { api, setOopzUnauthorizedHandler, setUnauthorizedHandler } = await import("../api");
+
+beforeAll(() => installApiMocks());
 
 beforeEach(() => {
   calls.length = 0;
@@ -216,4 +222,103 @@ test("userProfile 透传上下文并隔离多平台未认证回调", async () =>
   await expect(api.userProfile("1001")).rejects.toBeDefined();
   expect(oopzHits).toEqual(["OOPZ 资料 401"]);
   expect(kookHits).toEqual(["KOOK 资料 401"]);
+});
+
+test("KOOK 11 个频道与权限管理命令透传精确参数并走 KOOK 401 回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  const createReq = { guildId: "g1", name: "新频道", type: 1, parentId: "cat1", private: true, privateRoleIds: [5] };
+  const updateReq = { channelId: "c1", guildId: "g1", name: "改名", slowMode: 5000 };
+  await api.kookChannelCreate(createReq);
+  await api.kookChannelDetail("c1");
+  await api.kookChannelUpdate(updateReq);
+  await api.kookChannelSort("c1", 3, "cat2", "g1");
+  await api.kookChannelSort("c1", 1, null);
+  await api.kookChannelDelete("c1", "g1");
+  await api.kookChannelPermsGet("c1");
+  await api.kookChannelRoleCreate("c1", { roleId: 0 }, "g1");
+  await api.kookChannelRoleCreate("c1", { userId: "u1" });
+  await api.kookChannelRoleUpdate("c1", { roleId: 0 }, 0, 2048, "g1");
+  await api.kookChannelRoleUpdate("c1", { userId: "u1" }, 2048, 0);
+  await api.kookChannelRoleDelete("c1", { roleId: 5 }, "g1");
+  await api.kookChannelRoleDelete("c1", { userId: "u1" });
+  await api.kookChannelRoleSync("c1", "g1");
+  await api.kookMemberSearch("g1", "alice", 2);
+  await api.kookMemberSearch("g1", "");
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["kook_channel_create", { req: createReq }],
+    ["kook_channel_detail", { channelId: "c1" }],
+    ["kook_channel_update", { req: updateReq }],
+    ["kook_channel_sort", { channelId: "c1", level: 3, parentId: "cat2", guildId: "g1" }],
+    ["kook_channel_sort", { channelId: "c1", level: 1 }],
+    ["kook_channel_delete", { channelId: "c1", guildId: "g1" }],
+    ["kook_channel_perms_get", { channelId: "c1" }],
+    ["kook_channel_role_create", { channelId: "c1", roleId: 0, guildId: "g1" }],
+    ["kook_channel_role_create", { channelId: "c1", userId: "u1" }],
+    ["kook_channel_role_update", { channelId: "c1", allow: 0, deny: 2048, roleId: 0, guildId: "g1" }],
+    ["kook_channel_role_update", { channelId: "c1", allow: 2048, deny: 0, userId: "u1" }],
+    ["kook_channel_role_delete", { channelId: "c1", roleId: 5, guildId: "g1" }],
+    ["kook_channel_role_delete", { channelId: "c1", userId: "u1" }],
+    ["kook_channel_role_sync", { channelId: "c1", guildId: "g1" }],
+    ["kook_member_search", { guildId: "g1", search: "alice", page: 2 }],
+    ["kook_member_search", { guildId: "g1", search: "" }],
+  ]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "KOOK 频道 401" });
+  await expect(api.kookChannelDetail("c1")).rejects.toBeDefined();
+  expect(kookHits).toEqual(["KOOK 频道 401"]);
+  expect(oopzHits).toEqual([]);
+});
+
+test("OOPZ 12 个分组与频道管理命令透传精确参数并走 OOPZ 401 回调", async () => {
+  const kookHits: string[] = [];
+  const oopzHits: string[] = [];
+  setUnauthorizedHandler((m) => kookHits.push(m), () => 1);
+  setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
+
+  const createReq = { area: "a1", name: "新语音", type: "VOICE" as const, groupId: "grp1", maxMember: 20 };
+  const editReq = { area: "a1", channel: "ch1", name: "改名", accessControlEnabled: true, accessibleRoles: [101] };
+  const batchGroups = [{ groupId: "grp1", channels: ["ch1", "ch2"] }];
+  await api.oopzGroupCreate("a1", "新分类");
+  await api.oopzGroupRename("a1", "grp1", "改名分类");
+  await api.oopzGroupDelete("a1", "grp1");
+  await api.oopzGroupDrag("a1", ["grp2", "grp1"]);
+  await api.oopzChannelCreate(createReq);
+  await api.oopzChannelCopy("a1", "ch1", "副本");
+  await api.oopzChannelDelete("a1", "ch1");
+  await api.oopzChannelDrag("a1", "ch1", ["ch2", "ch1"], "grp1");
+  await api.oopzChannelDrag("a1", "ch1", ["ch1"], null);
+  await api.oopzChannelDragsBatch("a1", batchGroups);
+  await api.oopzChannelSettingGet("ch1", "a1");
+  await api.oopzChannelSettingGet("ch1");
+  await api.oopzChannelSettingEdit(editReq);
+  await api.oopzPrivateMemberSearch("a1", "bob", 2);
+  await api.oopzPrivateMemberSearch("a1", "");
+
+  expect(calls.map((c) => [c.cmd, c.args])).toEqual([
+    ["oopz_group_create", { area: "a1", name: "新分类" }],
+    ["oopz_group_rename", { area: "a1", groupId: "grp1", name: "改名分类" }],
+    ["oopz_group_delete", { area: "a1", groupId: "grp1" }],
+    ["oopz_group_drag", { area: "a1", groups: ["grp2", "grp1"] }],
+    ["oopz_channel_create", { req: createReq }],
+    ["oopz_channel_copy", { area: "a1", channel: "ch1", name: "副本" }],
+    ["oopz_channel_delete", { area: "a1", channel: "ch1" }],
+    ["oopz_channel_drag", { area: "a1", channel: "ch1", channels: ["ch2", "ch1"], groupId: "grp1" }],
+    ["oopz_channel_drag", { area: "a1", channel: "ch1", channels: ["ch1"] }],
+    ["oopz_channel_drags_batch", { area: "a1", groups: batchGroups }],
+    ["oopz_channel_setting_get", { channel: "ch1", area: "a1" }],
+    ["oopz_channel_setting_get", { channel: "ch1" }],
+    ["oopz_channel_setting_edit", { req: editReq }],
+    ["oopz_private_member_search", { area: "a1", keyword: "bob", page: 2 }],
+    ["oopz_private_member_search", { area: "a1", keyword: "" }],
+  ]);
+
+  nextError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 频道 401" });
+  await expect(api.oopzGroupCreate("a1", "x")).rejects.toBeDefined();
+  expect(oopzHits).toEqual(["OOPZ 频道 401"]);
+  expect(kookHits).toEqual([]);
 });

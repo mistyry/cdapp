@@ -23,12 +23,12 @@ const { Perm } = await import("../../lib/perms");
 const { ui } = await import("../ui");
 const { voice, voicePlatform, onVoiceEvent } = await import("../voice");
 
-const OOPZ_PERMS =
+const KOOK_PERMS =
   Perm.VIEW | Perm.SEND | Perm.REACT | Perm.VOICE_CONNECT |
   Perm.VOICE_MANAGE | Perm.SERVER_MUTE | Perm.SERVER_DEAFEN | Perm.KICK | Perm.BAN;
 
 beforeAll(() => installSessionMocks());
-beforeEach(() => resetOopzSession(logout, OOPZ_PERMS));
+beforeEach(() => resetOopzSession(logout, KOOK_PERMS));
 
 test("OOPZ 语音频道可切换进入文字聊天，收发、编辑、撤回与表态均带平台上下文", async () => {
   setOopzSession({ uid: "o1", pid: "1001", name: "我自己", avatar: "" });

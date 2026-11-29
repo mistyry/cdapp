@@ -1,9 +1,28 @@
 use super::model::{Channel, GuildAccess};
 
 pub const ADMIN: u64 = 1 << 0;
+pub const MANAGE_CHANNELS: u64 = 1 << 5;
+pub const KICK: u64 = 1 << 6;
+pub const BAN: u64 = 1 << 7;
+pub const MANAGE_ROLES: u64 = 1 << 10;
 pub const VIEW: u64 = 1 << 11;
 pub const SEND: u64 = 1 << 12;
+pub const MANAGE_MESSAGES: u64 = 1 << 13;
+pub const UPLOAD: u64 = 1 << 14;
 pub const VOICE_CONNECT: u64 = 1 << 15;
+pub const VOICE_MANAGE: u64 = 1 << 16;
+pub const MENTION_ALL: u64 = 1 << 17;
+pub const REACT: u64 = 1 << 18;
+pub const FREE_MIC: u64 = 1 << 22;
+pub const SPEAK: u64 = 1 << 23;
+pub const SERVER_DEAFEN: u64 = 1 << 24;
+pub const SERVER_MUTE: u64 = 1 << 25;
+pub const PLAY_MUSIC: u64 = 1 << 27;
+pub const GOLIVE: u64 = 1 << 28;
+pub const REPLY_POST: u64 = 1 << 29;
+pub const VOICE_RECORD: u64 = 1 << 30;
+pub const LAUNCH_TEAM: u64 = 1 << 31;
+pub const MINI_GAME: u64 = 1 << 32;
 
 pub const ALL: u64 = u64::MAX;
 
@@ -52,7 +71,7 @@ pub fn has(p: u64, bits: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kook::model::{Overwrite, Role, UserOverwrite};
+    use crate::kook::model::{Overwrite, Role, RoleKind, UserOverwrite};
 
     fn access(everyone: u64, mine: &[(i64, u64)], master: bool) -> GuildAccess {
         let mut roles = vec![role(0, everyone)];
@@ -65,6 +84,10 @@ mod tests {
             roles,
             private_channels: Vec::new(),
             default_channel_id: String::new(),
+            everyone_role_id: 0,
+            owner_role_id: None,
+            privilege_keys: Vec::new(),
+            system_group_id: String::new(),
         }
     }
 
@@ -76,6 +99,12 @@ mod tests {
             position: 0,
             hoist: false,
             permissions,
+            kind: if id == 0 {
+                RoleKind::Everyone
+            } else {
+                RoleKind::Custom
+            },
+            rank: if id == 0 { i64::MIN } else { 0 },
         }
     }
 
@@ -128,5 +157,35 @@ mod tests {
         assert_eq!(channel(&access(0, &[], true), "me", &c), ALL);
         assert_eq!(channel(&access(0, &[(3, ADMIN)], false), "me", &c), ALL);
         assert!(!has(channel(&access(VIEW, &[], false), "me", &c), VIEW));
+    }
+
+    #[test]
+    fn high_64bit_permissions_multi_role_allow_beats_deny_and_user_beats_role() {
+        let high = GOLIVE | REPLY_POST | VOICE_RECORD | LAUNCH_TEAM | MINI_GAME;
+        assert!(MINI_GAME > u64::from(u32::MAX));
+        let a = access(VIEW, &[(10, REPLY_POST), (20, MINI_GAME)], false);
+        let c = chan(
+            &[
+                (0, 0, REPLY_POST | MINI_GAME),
+                (10, 0, REPLY_POST | GOLIVE | LAUNCH_TEAM),
+                (20, REPLY_POST | GOLIVE | VOICE_RECORD | MINI_GAME, 0),
+            ],
+            &[],
+        );
+        let p = channel(&a, "me", &c);
+        assert!(has(
+            p,
+            VIEW | GOLIVE | REPLY_POST | VOICE_RECORD | MINI_GAME
+        ));
+        assert!(!has(p, LAUNCH_TEAM));
+
+        let c_user_deny = chan(
+            &[(20, high, 0)],
+            &[("me", LAUNCH_TEAM, MINI_GAME | REPLY_POST)],
+        );
+        let p_user = channel(&a, "me", &c_user_deny);
+        assert!(has(p_user, GOLIVE | VOICE_RECORD | LAUNCH_TEAM));
+        assert!(!has(p_user, REPLY_POST));
+        assert!(!has(p_user, MINI_GAME));
     }
 }

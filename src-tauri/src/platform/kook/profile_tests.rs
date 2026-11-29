@@ -1,7 +1,7 @@
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::super::{ActivityKind, GuildAccess, Platform, Role};
+use super::super::{ActivityKind, GuildAccess, Platform, Role, RoleKind};
 use super::profile::{build_kook_profile, fetch_kook_profile_with_api};
 use crate::kook::api::Api;
 
@@ -19,6 +19,8 @@ fn sample_access() -> GuildAccess {
                 position: 999,
                 hoist: false,
                 permissions: 0,
+                kind: RoleKind::Everyone,
+                rank: i64::MIN,
             },
             Role {
                 id: 20,
@@ -27,6 +29,8 @@ fn sample_access() -> GuildAccess {
                 position: 2,
                 hoist: false,
                 permissions: 0,
+                kind: RoleKind::Custom,
+                rank: -2,
             },
             Role {
                 id: 10,
@@ -35,10 +39,16 @@ fn sample_access() -> GuildAccess {
                 position: 1,
                 hoist: false,
                 permissions: 0,
+                kind: RoleKind::Custom,
+                rank: -1,
             },
         ],
         private_channels: Vec::new(),
         default_channel_id: String::new(),
+        everyone_role_id: 0,
+        owner_role_id: None,
+        privilege_keys: Vec::new(),
+        system_group_id: String::new(),
     }
 }
 

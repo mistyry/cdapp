@@ -15,8 +15,10 @@ mod gateway;
 mod guild;
 #[cfg(desktop)]
 mod hotkey;
+mod kook_channel;
 mod message;
 mod moderation;
+mod oopz_channel;
 mod routing;
 mod session;
 mod share;
@@ -34,8 +36,10 @@ pub use gateway::*;
 pub use guild::*;
 #[cfg(desktop)]
 pub use hotkey::*;
+pub use kook_channel::*;
 pub use message::*;
 pub use moderation::*;
+pub use oopz_channel::*;
 pub(crate) use routing::*;
 pub use session::*;
 pub use share::*;

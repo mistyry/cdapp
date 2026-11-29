@@ -18,7 +18,7 @@ installSessionMocks();
 
 const {
   session, setSession, selectGuild, selectChannel, openDm, send, canSend, logout,
-  onEvent, loadFolders, toGroups,
+  onEvent, loadFolders, reloadChannels, toGroups,
 } = await import("../session");
 const { ui, setUi, currentKey } = await import("../ui");
 
@@ -115,17 +115,37 @@ test("频道加载失败可见且可重试", async () => {
   expect(session.guilds.find((g) => g.id === "A")?.failed).toBe(true);
 });
 
-test("频道分组按 level 排序，顶层频道与分组交错，孤立频道归入顶层", async () => {
+test("频道分组统一无分组前置、组内分桶按 level 稳定排序，孤立频道归入前置无分组", async () => {
   const g = toGroups([
     raw("c2", "分组2", 0, "", 5), raw("x", "x", 1, "c2", 2), raw("w", "w", 1, "c2", 1),
     raw("top1", "top1", 1, "", 1), raw("c1", "分组1", 0, "", 3), raw("v", "v", 2, "c1", 0),
     raw("orphan", "o", 1, "gone", 4), raw("top0", "top0", 1, "", 0), raw("odd", "", 7, "c1", 1),
   ]);
   expect(g.map((x) => [x.loose ? "_" : x.name, x.channels.map((c) => c.id)])).toEqual([
-    ["_", ["top0", "top1"]], ["分组1", ["v", "odd"]], ["_", ["orphan"]], ["分组2", ["w", "x"]],
+    ["_", ["top0", "top1", "orphan"]], ["分组1", ["v", "odd"]], ["分组2", ["w", "x"]],
   ]);
+  expect(g[0].id).toBe("_0");
   expect(g[1].channels[1]).toMatchObject({ type: "unknown", name: "未知频道（类型 7）" });
   expect(toGroups([])).toEqual([]);
+});
+
+test("toGroups 新建高 level 无分组频道仍置分组前，组内新建文字与帖子仍在语音前且同 level 保序", () => {
+  const g = toGroups([
+    raw("cat1", "分组1", 0, "", 1),
+    raw("cat2", "分组2", 0, "", 1),
+    raw("v-low", "语音", 2, "cat1", 1),
+    { id: "art-new", name: "新帖子", kind: "article", rawType: 4, parentId: "cat1", level: 200, limit: 0 },
+    raw("t-same-a", "文A", 1, "cat1", 5),
+    raw("t-same-b", "文B", 1, "cat1", 5),
+    raw("t-new", "新文字", 1, "cat1", 200),
+    raw("loose-voice", "顶语音", 2, "", 1),
+    raw("loose-new", "顶新文", 1, "", 200),
+  ]);
+  expect(g.map((x) => [x.loose ? x.id : x.name, x.channels.map((c) => c.id)])).toEqual([
+    ["_0", ["loose-new", "loose-voice"]],
+    ["分组1", ["t-same-a", "t-same-b", "art-new", "t-new", "v-low"]],
+    ["分组2", []],
+  ]);
 });
 
 test("未知类型频道不会被选为发送目标", async () => {
@@ -330,4 +350,57 @@ test("热切无可用频道的服务器期间切走后，旧刷新完成不覆�
   await stale;
   expect(ui.view).toBe("A");
   expect(ui.target).toEqual({ kind: "channel", guildId: "A", channelId: "A-t1" });
+});
+
+test("reloadChannels 同服务器并发调用复用在途请求并合并为至多两次拉取", async () => {
+  await selectGuild("A");
+  calls.length = 0;
+
+  hold.add("channels");
+  const p1 = reloadChannels("A");
+  const p2 = reloadChannels("A");
+  const p3 = reloadChannels("A");
+  expect(p2).toBe(p1);
+  expect(p3).toBe(p1);
+  expect(calls.filter((c) => c.cmd === "channels").length).toBe(1);
+
+  hold.delete("channels");
+  auto.channels = () => [raw("A-v2", "新频道")];
+  release("channels", [raw("A-v1", "旧频道")], (a) => a.guildId === "A");
+  await Promise.all([p1, p2, p3]);
+  expect(textOf("A", "A-v1").name).toBe("旧频道");
+  expect(calls.filter((c) => c.cmd === "channels").length).toBe(1);
+
+  const p4 = reloadChannels("A");
+  await p4;
+  expect(calls.filter((c) => c.cmd === "channels").length).toBe(2);
+  expect(textOf("A", "A-v2").name).toBe("新频道");
+});
+
+test("reloadChannels 遇到 rate_limited 自动退避重试并更新频道列表，登出时取消挂起重试", async () => {
+  await selectGuild("A");
+  calls.length = 0;
+
+  let hits = 0;
+  auto.channels = () => {
+    hits++;
+    if (hits === 1) throw { kind: "rate_limited", message: "请求过于频繁" };
+    return [raw("A-retry", "重试成功")];
+  };
+  await reloadChannels("A");
+  expect(hits).toBe(1);
+  await new Promise((r) => setTimeout(r, 1350));
+  expect(hits).toBe(2);
+  expect(textOf("A", "A-retry").name).toBe("重试成功");
+
+  let afterLogoutHits = 0;
+  auto.channels = () => {
+    afterLogoutHits++;
+    throw { kind: "rate_limited", message: "请求过于频繁" };
+  };
+  await reloadChannels("A");
+  expect(afterLogoutHits).toBe(1);
+  await logout();
+  await new Promise((r) => setTimeout(r, 1350));
+  expect(afterLogoutHits).toBe(1);
 });

@@ -218,6 +218,29 @@ test("角色与服主支持前端 session.access 兜底解析，按平台规则�
     "oopz",
   );
   expect(oopzRoles.map((r) => r.id)).toEqual([30, 10]);
+
+  setSession("access", "B", {
+    status: "ready",
+    data: {
+      guildId: "B",
+      ownerId: "",
+      master: false,
+      myRoles: [],
+      everyoneRoleId: 500,
+      roles: [
+        { id: 500, name: "全体成员", color: 0, position: 1, hoist: false, permissions: 0, kind: "everyone", rank: 1 },
+        { id: 501, name: "高级管理员", color: 0x00ff00, position: 99, hoist: true, permissions: 0, kind: "custom", rank: 99 },
+        { id: 502, name: "域主", color: 0xff0000, position: 99999, hoist: true, permissions: 0, kind: "owner", rank: 99999 },
+      ],
+    },
+  });
+  const rankedOopz = resolveUserCardRoles(
+    sampleProfile({ platform: "oopz", guild: { guildId: "B", roles: [], roleIds: [500, 501, 502] } }),
+    null,
+    "B",
+    "oopz",
+  );
+  expect(rankedOopz.map((r) => r.id)).toEqual([502, 501]);
 });
 
 test("私信按钮严格过滤本人、机器人、系统、已注销与当前私信对象", async () => {

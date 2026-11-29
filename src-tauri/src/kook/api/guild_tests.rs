@@ -5,7 +5,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
-use super::guild::{guild_view_inflight_count, guild_view_inflight_mask};
+use super::guild::{
+    guild_view_inflight_count, guild_view_inflight_mask, guild_view_inflight_receivers,
+};
 use super::tests::read_http_request;
 use super::*;
 
@@ -60,6 +62,16 @@ async fn write_json(sock: &mut TcpStream, body: &str) {
 async fn wait_mask(base: &str, token: Option<&str>, guild_id: &str, want: u8) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while guild_view_inflight_mask(base, token, guild_id) != want {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn wait_receivers(base: &str, token: Option<&str>, guild_id: &str, want: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while guild_view_inflight_receivers(base, token, guild_id) < want {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
@@ -131,8 +143,26 @@ async fn guild_view_coalesces_complementary_concurrent_and_refetches_sequential(
     );
 }
 
+fn spawn_ch(
+    api: &Api,
+    guild_id: &str,
+) -> tokio::task::JoinHandle<AppResult<Vec<super::super::model::Channel>>> {
+    let api = api.clone();
+    let gid = guild_id.to_owned();
+    tokio::spawn(async move { api.channels(&gid).await })
+}
+
+fn spawn_acc(
+    api: &Api,
+    guild_id: &str,
+) -> tokio::task::JoinHandle<AppResult<super::super::model::GuildAccess>> {
+    let api = api.clone();
+    let gid = guild_id.to_owned();
+    tokio::spawn(async move { api.guild_access(&gid).await })
+}
+
 #[tokio::test]
-async fn guild_view_same_caller_does_not_reuse_and_old_completion_preserves_new_slot() {
+async fn guild_view_coalesces_concurrent_channels_and_invalidate_isolates_fresh_slot() {
     let _g = crate::audio::denoise::TEST_LOCK.lock().await;
     clear_guild_view_pool();
 
@@ -140,94 +170,122 @@ async fn guild_view_same_caller_does_not_reuse_and_old_completion_preserves_new_
     let base = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(Mutex::new(0usize));
     let hits_srv = hits.clone();
-    let (a1_arrived, a1_release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let (a2_arrived, a2_release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let (c1_arrived, c2_arrived, c2_release) = (
+    let gates: Vec<_> = (0..4)
+        .map(|_| (Arc::new(Notify::new()), Arc::new(Notify::new())))
+        .collect();
+    let srv_gates = gates.clone();
+
+    let server = tokio::spawn(async move {
+        let mut tasks = Vec::new();
+        let payloads = [
+            ("g-same", "c-same", "owner-same"),
+            ("g-inv", "c-old", "owner-old"),
+            ("g-keep", "c-keep", "owner-keep"),
+            ("g-inv", "c-fresh", "owner-fresh"),
+        ];
+        for (idx, (gid, cid, owner)) in payloads.into_iter().enumerate() {
+            let (mut sock, _) = accept_req(&listener).await;
+            *hits_srv.lock().unwrap() += 1;
+            let (arr, go) = srv_gates[idx].clone();
+            arr.notify_one();
+            tasks.push(tokio::spawn(async move {
+                go.notified().await;
+                write_json(&mut sock, &sample_guild_view(gid, cid, owner)).await;
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+    });
+
+    let api = test_api(&base, Some("tok-same"));
+    let c1 = spawn_ch(&api, "g-same");
+    gates[0].0.notified().await;
+    let (c2, c3, a1) = (
+        spawn_ch(&api, "g-same"),
+        spawn_ch(&api, "g-same"),
+        spawn_acc(&api, "g-same"),
+    );
+    wait_receivers(&base, Some("tok-same"), "g-same", 3).await;
+    wait_mask(&base, Some("tok-same"), "g-same", 3).await;
+    gates[0].1.notify_one();
+    assert_eq!(c1.await.unwrap().unwrap()[0].id, "c-same");
+    assert_eq!(c2.await.unwrap().unwrap()[0].id, "c-same");
+    assert_eq!(c3.await.unwrap().unwrap()[0].id, "c-same");
+    assert_eq!(a1.await.unwrap().unwrap().owner_id, "owner-same");
+    assert_eq!(*hits.lock().unwrap(), 1);
+
+    let old_lead = spawn_ch(&api, "g-inv");
+    gates[1].0.notified().await;
+    let keep_lead = spawn_ch(&api, "g-keep");
+    gates[2].0.notified().await;
+    assert_eq!(guild_view_inflight_count(), 2);
+
+    invalidate_guild_view("g-inv");
+    assert_eq!(guild_view_inflight_count(), 1);
+
+    let fresh_1 = spawn_ch(&api, "g-inv");
+    gates[3].0.notified().await;
+    let fresh_2 = spawn_ch(&api, "g-inv");
+    wait_receivers(&base, Some("tok-same"), "g-inv", 1).await;
+
+    gates[1].1.notify_one();
+    assert_eq!(old_lead.await.unwrap().unwrap()[0].id, "c-old");
+    let fresh_acc = spawn_acc(&api, "g-inv");
+    wait_mask(&base, Some("tok-same"), "g-inv", 3).await;
+    gates[3].1.notify_one();
+    gates[2].1.notify_one();
+    assert_eq!(fresh_1.await.unwrap().unwrap()[0].id, "c-fresh");
+    assert_eq!(fresh_2.await.unwrap().unwrap()[0].id, "c-fresh");
+    assert_eq!(fresh_acc.await.unwrap().unwrap().owner_id, "owner-fresh");
+    assert_eq!(keep_lead.await.unwrap().unwrap()[0].id, "c-keep");
+    server.await.unwrap();
+    assert_eq!(*hits.lock().unwrap(), 4);
+    assert_eq!(guild_view_inflight_count(), 0);
+}
+
+#[tokio::test]
+async fn guild_view_invalidated_lead_abort_preserves_fresh_slot() {
+    let _g = crate::audio::denoise::TEST_LOCK.lock().await;
+    clear_guild_view_pool();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (d1_arr, d2_arr, d2_go) = (
         Arc::new(Notify::new()),
         Arc::new(Notify::new()),
         Arc::new(Notify::new()),
     );
-    let (a1_a, a1_r) = (a1_arrived.clone(), a1_release.clone());
-    let (a2_a, a2_r) = (a2_arrived.clone(), a2_release.clone());
-    let (c1_a, c2_a, c2_r) = (c1_arrived.clone(), c2_arrived.clone(), c2_release.clone());
+    let (d1_a, d2_a, d2_r) = (d1_arr.clone(), d2_arr.clone(), d2_go.clone());
 
     let server = tokio::spawn(async move {
-        let (mut s1, _) = accept_req(&listener).await;
-        *hits_srv.lock().unwrap() += 1;
-        a1_a.notify_one();
-        let h1 = tokio::spawn(async move {
-            a1_r.notified().await;
-            write_json(&mut s1, &sample_guild_view("g-acc", "c-old", "owner-old")).await;
-        });
-        let (mut s2, _) = accept_req(&listener).await;
-        *hits_srv.lock().unwrap() += 1;
-        a2_a.notify_one();
-        let h2 = tokio::spawn(async move {
-            a2_r.notified().await;
-            write_json(&mut s2, &sample_guild_view("g-acc", "c-new", "owner-new")).await;
-        });
-        h1.await.unwrap();
-        h2.await.unwrap();
-
-        let (s3, _) = accept_req(&listener).await;
-        *hits_srv.lock().unwrap() += 1;
-        c1_a.notify_one();
-        let (mut s4, _) = accept_req(&listener).await;
-        *hits_srv.lock().unwrap() += 1;
-        c2_a.notify_one();
-        c2_r.notified().await;
-        let fresh = sample_guild_view("g-ch", "c-fresh", "owner-fresh");
-        write_json(&mut s4, &fresh).await;
-        drop(s3);
+        let (sock_d1, _) = accept_req(&listener).await;
+        d1_a.notify_one();
+        let (mut sock_d2, _) = accept_req(&listener).await;
+        d2_a.notify_one();
+        d2_r.notified().await;
+        let body = sample_guild_view("g-drop-inv", "c-drop-fresh", "owner-drop-fresh");
+        write_json(&mut sock_d2, &body).await;
+        drop(sock_d1);
     });
 
     let api = test_api(&base, Some("tok-same"));
-    let acc_first = tokio::spawn({
-        let api = api.clone();
-        async move { api.guild_access("g-acc").await }
-    });
-    a1_arrived.notified().await;
-    let acc_second = tokio::spawn({
-        let api = api.clone();
-        async move { api.guild_access("g-acc").await }
-    });
-    a2_arrived.notified().await;
-
-    a1_release.notify_one();
-    assert_eq!(acc_first.await.unwrap().unwrap().owner_id, "owner-old");
-    let ch_join = tokio::spawn({
-        let api = api.clone();
-        async move { api.channels("g-acc").await }
-    });
-    wait_mask(&base, Some("tok-same"), "g-acc", 3).await;
-    a2_release.notify_one();
-    assert_eq!(acc_second.await.unwrap().unwrap().owner_id, "owner-new");
-    assert_eq!(ch_join.await.unwrap().unwrap()[0].id, "c-new");
-    assert_eq!(*hits.lock().unwrap(), 2);
-
-    let ch_first = tokio::spawn({
-        let api = api.clone();
-        async move { api.channels("g-ch").await }
-    });
-    c1_arrived.notified().await;
-    let ch_second = tokio::spawn({
-        let api = api.clone();
-        async move { api.channels("g-ch").await }
-    });
-    c2_arrived.notified().await;
-    ch_first.abort();
-    assert!(ch_first.await.is_err());
-
-    let acc_join = tokio::spawn({
-        let api = api.clone();
-        async move { api.guild_access("g-ch").await }
-    });
-    wait_mask(&base, Some("tok-same"), "g-ch", 3).await;
-    c2_release.notify_one();
-    assert_eq!(ch_second.await.unwrap().unwrap()[0].id, "c-fresh");
-    assert_eq!(acc_join.await.unwrap().unwrap().owner_id, "owner-fresh");
+    let drop_old = spawn_ch(&api, "g-drop-inv");
+    d1_arr.notified().await;
+    invalidate_guild_view("g-drop-inv");
+    let drop_fresh = spawn_ch(&api, "g-drop-inv");
+    d2_arr.notified().await;
+    drop_old.abort();
+    assert!(drop_old.await.is_err());
+    let drop_acc = spawn_acc(&api, "g-drop-inv");
+    wait_mask(&base, Some("tok-same"), "g-drop-inv", 3).await;
+    d2_go.notify_one();
+    assert_eq!(drop_fresh.await.unwrap().unwrap()[0].id, "c-drop-fresh");
+    assert_eq!(
+        drop_acc.await.unwrap().unwrap().owner_id,
+        "owner-drop-fresh"
+    );
     server.await.unwrap();
-    assert_eq!(*hits.lock().unwrap(), 4);
     assert_eq!(guild_view_inflight_count(), 0);
 }
 

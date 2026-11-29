@@ -145,7 +145,19 @@ export async function resetKookSession(logout: () => Promise<void>, setSession: 
   });
 }
 
-export function setupOopzAuto(permBits: number, extra?: Record<string, (args: any, options?: any) => unknown>) {
+export const DEFAULT_OOPZ_PRIVS = [
+  "MOVE_VOICE",
+  "DISABLE_VOICE",
+  "RECALL_MESSAGE",
+  "REMOVE_MEMBER",
+  "BLOCK_MEMBER",
+] as const;
+
+export function setupOopzAuto(
+  permBits: number,
+  extra?: Record<string, (args: any, options?: any) => unknown>,
+  oopzPrivileges: readonly string[] = DEFAULT_OOPZ_PRIVS,
+) {
   setAuto({
     guilds: ({ platform } = {}) =>
       platform === "oopz"
@@ -162,13 +174,30 @@ export function setupOopzAuto(permBits: number, extra?: Record<string, (args: an
             { id: "kt1", name: "综合", kind: "text", rawType: 1, parentId: null, level: 0, limit: 0 },
             { id: "kv1", name: "语音", kind: "voice", rawType: 2, parentId: null, level: 1, limit: 0, users: [] },
           ],
-    guild_access: ({ guildId }) => ({
-      guildId,
-      ownerId: "owner",
-      master: false,
-      myRoles: [1],
-      roles: [{ id: 1, name: "成员", color: 0, position: 1, hoist: false, permissions: permBits }],
-    }),
+    guild_access: ({ guildId, platform }) =>
+      platform === "oopz" || guildId === "og1"
+        ? {
+            guildId,
+            ownerId: "",
+            master: false,
+            myRoles: [1],
+            roles: [{ id: 1, name: "全体成员", color: 0, position: 1, hoist: false, permissions: 0, kind: "everyone", rank: 1 }],
+            privateChannels: [],
+            everyoneRoleId: 1,
+            privilegeKeys: [...oopzPrivileges],
+            systemGroupId: "sys-1",
+          }
+        : {
+            guildId,
+            ownerId: "owner",
+            master: false,
+            myRoles: [1],
+            roles: [
+              { id: 0, name: "@全体成员", color: 0, position: 999, hoist: false, permissions: permBits, kind: "everyone", rank: -999 },
+              { id: 1, name: "成员", color: 0, position: 1, hoist: false, permissions: permBits, kind: "custom", rank: -1 },
+            ],
+            everyoneRoleId: 0,
+          },
     messages: () => ({ items: [], end: true }),
     dm_messages: () => ({ items: [], end: true }),
     unread: () => [],
@@ -177,12 +206,16 @@ export function setupOopzAuto(permBits: number, extra?: Record<string, (args: an
   });
 }
 
-export async function resetOopzSession(logout: () => Promise<void>, permBits: number) {
+export async function resetOopzSession(
+  logout: () => Promise<void>,
+  permBits: number,
+  oopzPrivileges: readonly string[] = DEFAULT_OOPZ_PRIVS,
+) {
   calls.length = 0;
   hold.clear();
   pending.length = 0;
   listeners.clear();
-  setupOopzAuto(permBits);
+  setupOopzAuto(permBits, undefined, oopzPrivileges);
   await logout();
   calls.length = 0;
   listenCalls.length = 0;

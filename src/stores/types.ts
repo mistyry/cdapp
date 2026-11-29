@@ -1,4 +1,4 @@
-import type { GuildAccess, Overwrite, UserOverwrite } from "../lib/perms";
+import type { GuildAccess, OopzChannelAccess, Overwrite, UserOverwrite } from "../lib/perms";
 import type { LiveInfo, MemberDto, Platform } from "../lib/api";
 import type { Attachment, Embed, ItemMeta, OopzAttachment, OopzSticker } from "../lib/content";
 export type { Platform };
@@ -9,8 +9,12 @@ export type User = {
 export type VoiceUser = User & { live?: LiveInfo };
 export type Channel = {
   id: string; name: string; type: "text" | "voice" | "unknown"; radio?: boolean; article?: boolean;
+  parentId?: string | null; level?: number;
   home?: boolean; temp?: boolean; secret?: boolean; rawKind?: string;
   preview?: string; limit?: number;
+  topic?: string; slowMode?: number; slowModeReply?: number;
+  voiceQuality?: string; defaultLayout?: number; sortOrder?: number;
+  isPrivate?: boolean; oopzAccess?: OopzChannelAccess;
   users?: VoiceUser[];
   overwrites?: Overwrite[]; userOverwrites?: UserOverwrite[];
   password?: boolean; sync?: boolean;
@@ -24,7 +28,12 @@ export type MemberList = {
   groupCounts?: Record<string, number>;
   loading: boolean; failed: boolean;
 };
-export type Group = { id: string; name: string; loose?: boolean; channels: Channel[] };
+export type Group = {
+  id: string; name: string; loose?: boolean;
+  level?: number; overwrites?: Overwrite[]; userOverwrites?: UserOverwrite[];
+  sync?: boolean; isPrivate?: boolean;
+  channels: Channel[];
+};
 export type Guild = { id: string; name: string; icon?: string; platform?: Platform; groups: Group[]; loaded?: boolean; failed?: boolean; liveCount?: number };
 export type Quote = {
   id?: string; authorId?: string; author: string; type: number; content: string; text: string;

@@ -1,22 +1,27 @@
 import { api, errorText, type Platform } from "../lib/api";
-import { has, Perm } from "../lib/perms";
 import type { Channel } from "./types";
-import { permsOf } from "./session";
-import { channelById, channelPlatform, guildOfAny, platformMeId, scopedPlatform, session } from "./session/state";
+import { channelCapsIn, guildCapsOf } from "./session/access";
+import { channelById, channelPlatform, guildOfAny, guildPlatform, platformMeId, scopedPlatform, session } from "./session/state";
 import { setVoice, voice, voicePlatform } from "./voice";
 
 export type ModPerms = { voiceManage: boolean; mute: boolean; deafen: boolean; kick: boolean; ban: boolean };
 
+const NO_MOD: ModPerms = { voiceManage: false, mute: false, deafen: false, kick: false, ban: false };
+
 export function modPerms(channelId: string): ModPerms {
-  const p = permsOf(channelId);
-  const ok = (bit: number) => p !== null && has(p, bit);
-  const isOopz = channelPlatform(channelId) === "oopz";
+  const hit = channelById(channelId);
+  if (!hit) return { ...NO_MOD };
+  const platform = guildPlatform(hit.guildId);
+  const gcaps = guildCapsOf(hit.guildId);
+  const ccaps = channelCapsIn(hit.guildId, platform, hit.channel);
+  if (!gcaps || !ccaps) return { ...NO_MOD };
+  const isOopz = platform === "oopz";
   return {
-    voiceManage: ok(Perm.VOICE_MANAGE),
-    mute: ok(Perm.SERVER_MUTE),
-    deafen: !isOopz && ok(Perm.SERVER_DEAFEN),
-    kick: !isOopz && ok(Perm.KICK),
-    ban: !isOopz && ok(Perm.BAN),
+    voiceManage: ccaps.canVoiceManage,
+    mute: ccaps.canServerMute,
+    deafen: !isOopz && ccaps.canServerDeafen,
+    kick: !isOopz && gcaps.kickMembers,
+    ban: !isOopz && gcaps.banMembers,
   };
 }
 
@@ -25,12 +30,12 @@ export const anyMod = (m: ModPerms) => m.voiceManage || m.mute || m.deafen || m.
 export function moveTargets(channelId: string): Channel[] {
   const g = guildOfAny(channelId);
   if (!g) return [];
+  const platform = g.platform ?? "kook";
   const out: Channel[] = [];
   for (const grp of g.groups)
     for (const c of grp.channels) {
       if (c.type !== "voice" || c.id === channelId) continue;
-      const p = permsOf(c.id);
-      if (p !== null && has(p, Perm.VIEW)) out.push(c);
+      if (channelCapsIn(g.id, platform, c)?.canView) out.push(c);
     }
   return out;
 }

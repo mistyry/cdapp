@@ -15,9 +15,9 @@ use tauri::AppHandle;
 pub use types::{
     ActivityKind, Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser,
     EmojiItem, EmojiSet, GatewayEvent, GuildAccess, GuildEmojis, GuildFolderEntry, History,
-    LiveInfo, Member, MemberActivity, MemberPage, MessageContext, MessageLocation, Overwrite, Page,
-    ReadyKind, Role, UserOverwrite, UserProfile, UserProfileActivity, UserProfileGuild,
-    UserProfileRole, VoiceUser,
+    LiveInfo, Member, MemberActivity, MemberPage, MessageContext, MessageLocation,
+    OopzChannelAccess, Overwrite, Page, ReadyKind, Role, RoleKind, UserOverwrite, UserProfile,
+    UserProfileActivity, UserProfileGuild, UserProfileRole, VoiceUser,
 };
 
 use crate::commands::AppState;

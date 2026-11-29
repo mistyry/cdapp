@@ -18,19 +18,21 @@ const {
   session, enter, loginKookComplete, setOopzSession, enterWorkspace, selectGuild, selectChannel,
   loadDms, loadDmHistory, liveOf, onEvent, onGatewayStatus, reconnectNow,
   openPlatformLogin, expire, expireOopz, logoutOopz, logout, enterVoice, guildOfAny,
+  loadAccess, reloadChannels, readableIn, voiceBlockIn, groupById,
 } = await import("../session");
+const { ui } = await import("../ui");
 const { Perm } = await import("../../lib/perms");
 const { api } = await import("../../lib/api");
 const { voice, voicePlatform, onVoiceEvent, micTest, startMicTest } = await import("../voice");
 const { share, defaultTierFor, resolutionsFor, frameRatesFor, startShare } = await import("../share");
 const { modPerms, moveToVoice, isMe } = await import("../moderation");
 
-const OOPZ_PERMS =
+const KOOK_PERMS =
   Perm.VIEW | Perm.SEND | Perm.REACT | Perm.VOICE_CONNECT |
   Perm.VOICE_MANAGE | Perm.SERVER_MUTE | Perm.SERVER_DEAFEN | Perm.KICK | Perm.BAN;
 
 beforeAll(() => installSessionMocks());
-beforeEach(() => resetOopzSession(logout, OOPZ_PERMS));
+beforeEach(() => resetOopzSession(logout, KOOK_PERMS));
 
 test("OOPZ 网关直播态、成员移动竞态跟进及跨平台语音解耦与能力收口", async () => {
   auto.me = () => ({ id: "k1", username: "kooker" });
@@ -366,4 +368,53 @@ test("login 阶段未进入 OOPZ 工作区时，resetKook 保留空闲 micTest �
   expect(session.phase).toBe("ready");
   expect(calls.some((c) => c.cmd === "unread" && c.args?.platform === "oopz")).toBe(true);
   expect(calls.some((c) => c.cmd === "set_active_platform" && c.args.platform === "oopz")).toBe(true);
+});
+
+test("OOPZ secret 无密码语音频道允许点连，已进房后可打开聊天区且不被 leaveHidden 驱逐", async () => {
+  auto.voice_join = () => 91;
+  auto.channels = () => [
+    { id: "ot1", name: "文字厅", kind: "text", rawType: 1, parentId: null, level: 0, limit: 0 },
+    {
+      id: "ov-secret",
+      name: "私密语音",
+      kind: "voice",
+      rawType: 2,
+      parentId: null,
+      level: 1,
+      limit: 10,
+      secret: true,
+      hasPassword: false,
+      users: [],
+    },
+  ];
+  setOopzSession({ uid: "o1", pid: "1001", name: "oopzer", avatar: "" });
+  await enterWorkspace();
+  await selectGuild("og1");
+
+  const ch = groupById("og1", "_0")!.channels.find((c) => c.id === "ov-secret")!;
+  expect(voiceBlockIn("og1", "oopz", ch)).toBeNull();
+  expect(readableIn("og1", "oopz", ch)).toBe(false);
+
+  calls.length = 0;
+  await enterVoice("ov-secret");
+  expect(calls.some((c) => c.cmd === "voice_join" && c.args.channelId === "ov-secret")).toBe(true);
+
+  onVoiceEvent({ generation: 91, channelId: "ov-secret", event: { type: "state", phase: "connected" } });
+  expect(readableIn("og1", "oopz", ch)).toBe(true);
+
+  await selectChannel("ov-secret");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "og1", channelId: "ov-secret" });
+
+  calls.length = 0;
+  await loadAccess("og1", true);
+  await reloadChannels("og1");
+  expect(calls.some((c) => c.cmd === "voice_leave")).toBe(false);
+  expect(voice.channelId).toBe("ov-secret");
+  expect(voice.phase).toBe("connected");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "og1", channelId: "ov-secret" });
+
+  onVoiceEvent({ generation: 91, channelId: "ov-secret", event: { type: "state", phase: "disconnected", reason: "left" } });
+  expect(readableIn("og1", "oopz", ch)).toBe(false);
+  await reloadChannels("og1");
+  expect(ui.target).toEqual({ kind: "channel", guildId: "og1", channelId: "ot1" });
 });

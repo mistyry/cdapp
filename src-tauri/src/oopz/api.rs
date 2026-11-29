@@ -2,6 +2,11 @@ mod area;
 #[cfg(test)]
 mod area_tests;
 mod auth;
+mod channel;
+mod channel_members;
+mod channel_setting;
+#[cfg(test)]
+mod channel_tests;
 mod cos;
 mod im;
 mod message;
@@ -9,6 +14,10 @@ mod message;
 mod tests;
 mod user;
 mod voice;
+
+pub use self::channel::{OopzChannelCreateReq, OopzChannelDragGroup};
+pub(crate) use self::channel::{find_system_group_id, find_system_group_id_in_slice};
+pub use self::channel_setting::{OopzChannelSetting, OopzChannelSettingEdit, OopzMemberItem};
 
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -407,6 +416,7 @@ fn unwrap_response(v: &Value) -> AppResult<Value> {
     let raw_code_str = code_val.and_then(Value::as_str).unwrap_or("");
     let raw_msg = extract_message(v);
     let (mapped_code, mapped_msg) = match raw_code_str {
+        "ERR.003.00001" => (403, raw_msg.unwrap_or_else(|| "没有权限进入该频道".into())),
         "ERR.003.00011" => (40310, "需要频道密码".to_owned()),
         "ERR.003.00012" => (40310, "频道密码错误".to_owned()),
         "ERR.003.00013" => (40313, "语音频道人数已满".to_owned()),

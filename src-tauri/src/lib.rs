@@ -9,7 +9,7 @@ pub mod error;
 #[cfg(desktop)]
 mod hotkey;
 pub mod kook;
-mod oopz;
+pub mod oopz;
 #[cfg(windows)]
 mod pipsize;
 pub mod platform;
@@ -250,6 +250,29 @@ pub fn run() {
             commands::activate_guild,
             commands::guild_access,
             commands::channel_guild,
+            commands::kook_channel_create,
+            commands::kook_channel_detail,
+            commands::kook_channel_update,
+            commands::kook_channel_sort,
+            commands::kook_channel_delete,
+            commands::kook_channel_perms_get,
+            commands::kook_channel_role_create,
+            commands::kook_channel_role_update,
+            commands::kook_channel_role_delete,
+            commands::kook_channel_role_sync,
+            commands::kook_member_search,
+            commands::oopz_group_create,
+            commands::oopz_group_rename,
+            commands::oopz_group_delete,
+            commands::oopz_group_drag,
+            commands::oopz_channel_create,
+            commands::oopz_channel_copy,
+            commands::oopz_channel_delete,
+            commands::oopz_channel_drag,
+            commands::oopz_channel_drags_batch,
+            commands::oopz_channel_setting_get,
+            commands::oopz_channel_setting_edit,
+            commands::oopz_private_member_search,
             commands::emojis,
             commands::members,
             commands::user_profile,

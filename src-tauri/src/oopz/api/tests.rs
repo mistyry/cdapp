@@ -172,6 +172,28 @@ fn parses_scc_and_oopz_business_codes() {
     }))
     .unwrap_err();
     assert!(matches!(tier, AppError::Api { code: 40303, .. }));
+
+    let no_enter = unwrap_response(&serde_json::json!({
+        "status": false,
+        "code": "ERR.003.00001",
+        "message": "仅受邀成员可进入"
+    }))
+    .unwrap_err();
+    assert!(matches!(
+        no_enter,
+        AppError::Api { code: 403, ref message } if message == "仅受邀成员可进入"
+    ));
+
+    let no_enter_fallback = unwrap_response(&serde_json::json!({
+        "status": false,
+        "code": "ERR.003.00001",
+        "message": ""
+    }))
+    .unwrap_err();
+    assert!(matches!(
+        no_enter_fallback,
+        AppError::Api { code: 403, ref message } if message == "没有权限进入该频道"
+    ));
 }
 
 #[test]

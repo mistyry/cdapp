@@ -110,6 +110,30 @@ fn converts_full_and_sparse_items() {
             .kind,
         ChannelKind::Category
     );
+    assert_eq!(
+        Channel::from_raw(&json!({"id": "4", "type": 9, "is_category": 1}))
+            .unwrap()
+            .kind,
+        ChannelKind::Category
+    );
+    let post = Channel::from_raw(&json!({
+        "id": "5", "type": 4, "topic": "帖子简介", "slow_mode": 60000,
+        "slow_mode_reply": 15000, "voice_quality": "3", "default_layout": 2,
+        "sort_order": 2, "is_private": true
+    }))
+    .unwrap();
+    assert_eq!(
+        (
+            post.topic.as_str(),
+            post.slow_mode,
+            post.slow_mode_reply,
+            post.voice_quality.as_str(),
+            post.default_layout,
+            post.sort_order,
+            post.is_private
+        ),
+        ("帖子简介", 60_000, 15_000, "3", 2, 2, true)
+    );
     assert!(Channel::from_raw(&json!({"name": "x"})).is_none());
     assert!(Channel::from_raw(&json!({"id": ""})).is_none());
 }
@@ -190,6 +214,12 @@ fn guild_access() {
         ("o", false, &[5][..])
     );
     assert_eq!(a.roles[0].id, 0);
+    assert_eq!(
+        (a.roles[0].kind, a.roles[0].rank),
+        (RoleKind::Everyone, i64::MIN)
+    );
+    assert_eq!((a.roles[1].kind, a.roles[1].rank), (RoleKind::Custom, -1));
+    assert_eq!((a.everyone_role_id, a.owner_role_id), (0, None));
     assert!(a.roles[1].hoist && a.roles[1].color == 49050);
     assert!(GuildAccess::from_raw(&Value::Null).is_err());
     assert!(GuildAccess::from_raw(&json!({"id": "g"})).is_err());

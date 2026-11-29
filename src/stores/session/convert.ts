@@ -218,11 +218,21 @@ export function toChannel(c: ChannelDto): Channel {
     type: c.kind === "text" || c.kind === "voice" ? c.kind : "unknown",
     radio: c.kind === "radio" || undefined,
     article: c.kind === "article" || undefined,
+    parentId: c.parentId ?? null,
+    level: c.level,
     home: c.home || undefined,
     temp: c.temp || undefined,
     secret: c.secret || undefined,
     rawKind: c.rawKind || undefined,
     limit: c.limit || undefined,
+    topic: c.topic || undefined,
+    slowMode: c.slowMode || undefined,
+    slowModeReply: c.slowModeReply || undefined,
+    voiceQuality: c.voiceQuality || undefined,
+    defaultLayout: c.defaultLayout || undefined,
+    sortOrder: c.sortOrder || undefined,
+    isPrivate: c.isPrivate || undefined,
+    oopzAccess: c.oopzAccess,
     overwrites: c.overwrites ?? [],
     userOverwrites: c.userOverwrites ?? [],
     password: c.hasPassword || undefined,
@@ -262,17 +272,30 @@ export function toLive(r: Raw | null | undefined): LiveInfo | undefined {
   };
 }
 
+function channelDtoBucket(c: ChannelDto): number {
+  if (c.kind === "text" || c.kind === "article") return 0;
+  if (c.kind === "voice") return 1;
+  return 2;
+}
+
 export function toGroups(list: ChannelDto[]): Group[] {
   const byLevel = (a: ChannelDto, b: ChannelDto) => a.level - b.level;
+  const byChannel = (a: ChannelDto, b: ChannelDto) =>
+    channelDtoBucket(a) - channelDtoBucket(b) || a.level - b.level;
   const cats = new Map<string, ChannelDto>();
+  const categories: ChannelDto[] = [];
   const childrenByParent = new Map<string, ChannelDto[]>();
   for (const c of list) {
-    if (c.kind === "category") cats.set(c.id, c);
+    if (c.kind === "category") {
+      cats.set(c.id, c);
+      categories.push(c);
+    }
   }
-  const roots: ChannelDto[] = [];
+  const loose: ChannelDto[] = [];
   for (const c of list) {
-    if (c.kind === "category" || !c.parentId || !cats.has(c.parentId)) {
-      roots.push(c);
+    if (c.kind === "category") continue;
+    if (!c.parentId || !cats.has(c.parentId)) {
+      loose.push(c);
     } else {
       let arr = childrenByParent.get(c.parentId);
       if (!arr) {
@@ -282,17 +305,24 @@ export function toGroups(list: ChannelDto[]): Group[] {
       arr.push(c);
     }
   }
-  roots.sort(byLevel);
+  loose.sort(byChannel);
+  categories.sort(byLevel);
   const groups: Group[] = [];
-  for (const r of roots) {
-    if (r.kind === "category") {
-      const children = (childrenByParent.get(r.id) ?? []).sort(byLevel);
-      groups.push({ id: r.id, name: r.name, channels: children.map(toChannel) });
-      continue;
-    }
-    const last = groups[groups.length - 1];
-    if (last?.loose) last.channels.push(toChannel(r));
-    else groups.push({ id: `_${groups.length}`, name: "", loose: true, channels: [toChannel(r)] });
+  if (loose.length) {
+    groups.push({ id: "_0", name: "", loose: true, channels: loose.map(toChannel) });
+  }
+  for (const r of categories) {
+    const children = (childrenByParent.get(r.id) ?? []).sort(byChannel);
+    groups.push({
+      id: r.id,
+      name: r.name,
+      level: r.level,
+      overwrites: r.overwrites ?? [],
+      userOverwrites: r.userOverwrites ?? [],
+      sync: r.permissionSync || undefined,
+      isPrivate: r.isPrivate || undefined,
+      channels: children.map(toChannel),
+    });
   }
   return groups;
 }

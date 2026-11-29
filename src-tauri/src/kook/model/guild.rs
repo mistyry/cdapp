@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{
-    GuildAccess, LiveInfo, Member, MemberPage, Role, VoiceUser, bits_of, id_of, int_of,
+    GuildAccess, LiveInfo, Member, MemberPage, Role, RoleKind, VoiceUser, bits_of, id_of, int_of,
     is_mobile_os, kind_name,
 };
 use crate::platform::types::{ActivityKind, MemberActivity};
@@ -68,8 +68,15 @@ impl GuildAccess {
         let roles = roles
             .iter()
             .filter_map(|r| {
+                let id = int_of(r.get("role_id"))?;
+                let position = int_of(r.get("position")).unwrap_or(0);
+                let (kind, rank) = if id == 0 {
+                    (RoleKind::Everyone, i64::MIN)
+                } else {
+                    (RoleKind::Custom, position.saturating_neg())
+                };
                 Some(Role {
-                    id: int_of(r.get("role_id"))?,
+                    id,
                     name: r
                         .get("name")
                         .and_then(Value::as_str)
@@ -78,9 +85,11 @@ impl GuildAccess {
                     color: int_of(r.get("color"))
                         .and_then(|n| u32::try_from(n).ok())
                         .unwrap_or(0),
-                    position: int_of(r.get("position")).unwrap_or(0),
+                    position,
                     hoist: int_of(r.get("hoist")).unwrap_or(0) != 0,
                     permissions: bits_of(r.get("permissions")),
+                    kind,
+                    rank,
                 })
             })
             .collect();
@@ -96,6 +105,10 @@ impl GuildAccess {
             roles,
             private_channels: Vec::new(),
             default_channel_id: String::new(),
+            everyone_role_id: 0,
+            owner_role_id: None,
+            privilege_keys: Vec::new(),
+            system_group_id: String::new(),
         })
     }
 }

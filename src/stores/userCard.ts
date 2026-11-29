@@ -6,6 +6,7 @@ import {
   type UserProfileDto,
   type UserProfileRoleDto,
 } from "../lib/api";
+import type { Role } from "../lib/perms";
 import {
   platformGen,
   platformMeId,
@@ -329,27 +330,35 @@ export function resolveUserCardRoles(
   if (!roleIds.length) return [];
   const accessRoles = session.access[guildId]?.data?.roles;
   if (!accessRoles?.length) return [];
-  const byId = new Map(accessRoles.filter((r) => r.id !== 0).map((r) => [r.id, r]));
+  const byId = new Map(
+    accessRoles.filter((r) => r.id !== 0 && r.kind !== "everyone").map((r) => [r.id, r]),
+  );
   const seen = new Set<number>();
-  const resolved: UserProfileRoleDto[] = [];
+  const resolved: Array<{ dto: UserProfileRoleDto; role: Role }> = [];
   for (const rid of roleIds) {
     if (rid === 0 || seen.has(rid)) continue;
     seen.add(rid);
     const hit = byId.get(rid);
     if (!hit) continue;
     resolved.push({
-      id: hit.id,
-      name: hit.name,
-      color: hit.color,
-      position: hit.position,
+      dto: {
+        id: hit.id,
+        name: hit.name,
+        color: hit.color,
+        position: hit.position,
+      },
+      role: hit,
     });
   }
-  resolved.sort((a, b) =>
-    platform === "oopz"
-      ? b.position - a.position || a.id - b.id
-      : a.position - b.position || a.id - b.id,
-  );
-  return resolved;
+  resolved.sort((a, b) => {
+    if (a.role.rank !== undefined && b.role.rank !== undefined) {
+      return b.role.rank - a.role.rank || a.dto.id - b.dto.id;
+    }
+    return platform === "oopz"
+      ? b.dto.position - a.dto.position || a.dto.id - b.dto.id
+      : a.dto.position - b.dto.position || a.dto.id - b.dto.id;
+  });
+  return resolved.map((x) => x.dto);
 }
 
 export function resolveIsOwner(

@@ -174,6 +174,14 @@ fn resolve_platform_routes_single_and_dual_accounts_by_context() {
                 home: false,
                 temp: false,
                 raw_kind: String::new(),
+                topic: String::new(),
+                slow_mode: 0,
+                slow_mode_reply: 0,
+                voice_quality: String::new(),
+                default_layout: 0,
+                sort_order: 0,
+                is_private: false,
+                oopz_access: None,
             }],
         );
         g.oopz_cache.remember_message(

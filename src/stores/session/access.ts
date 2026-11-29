@@ -1,6 +1,15 @@
 import { api, type Platform } from "../../lib/api";
-import { channelPerms, checkPerms, has, Perm, type GuildAccess, type PermCheck, type UserOverwrite } from "../../lib/perms";
-import type { Channel, Guild } from "../types";
+import {
+  categoryCaps,
+  channelCaps,
+  channelPerms,
+  checkPerms,
+  guildCaps,
+  type ChannelCaps,
+  type GuildCaps,
+  type PermCheck,
+} from "../../lib/perms";
+import type { Channel, Group, Guild } from "../types";
 import { ui, setUi, NONE, type Target } from "../ui";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
 import { closeUserCard } from "../userCard";
@@ -9,13 +18,6 @@ import { joinVoice, revokeVoice, setPasswordHandler, voice, voiceActive } from "
 import { dmOf } from "./dm";
 import { reloadChannels, selectChannel } from "./nav";
 import { channelById, dmKey, guildById, guildOf, guildPlatform, platformGen, platformMeId, report, scopedPlatform, session, setSession, st } from "./state";
-
-function effectiveUserOverwrites(platform: Platform, a: GuildAccess, ch: Channel, meId: string): UserOverwrite[] {
-  const base = ch.userOverwrites ?? [];
-  if (platform !== "oopz" || !ch.secret) return base;
-  if (!(a.privateChannels ?? []).includes(ch.id)) return base;
-  return [...base, { userId: meId, allow: Perm.VIEW | Perm.VOICE_CONNECT, deny: 0 }];
-}
 
 export function canSend(t: Target = ui.target): boolean {
   if (t.kind === "dm") {
@@ -97,30 +99,88 @@ export function leaveHidden(guildId?: string) {
   }
 }
 
+export function guildCapsOf(guildId: string): GuildCaps | null {
+  const a = session.access[guildId];
+  const platform = guildPlatform(guildId);
+  if (a?.status !== "ready" || !a.data || !platformMeId(platform)) return null;
+  return guildCaps(platform, a.data);
+}
+
+export function channelCapsIn(guildId: string, platform: Platform, ch: Channel): ChannelCaps | null {
+  const a = session.access[guildId];
+  const meId = platformMeId(platform);
+  if (a?.status !== "ready" || !a.data || !meId) return null;
+  return channelCaps(platform, a.data, meId, ch);
+}
+
+export function channelCapsOf(channelId: string): ChannelCaps | null {
+  const hit = channelById(channelId);
+  if (!hit) return null;
+  return channelCapsIn(hit.guildId, guildPlatform(hit.guildId), hit.channel);
+}
+
+export function categoryCapsIn(guildId: string, platform: Platform, grp: Group): ChannelCaps | null {
+  const a = session.access[guildId];
+  const meId = platformMeId(platform);
+  if (a?.status !== "ready" || !a.data || !meId) return null;
+  return categoryCaps(platform, a.data, meId, grp);
+}
+
+export function canManageAnyChannel(guildId: string): boolean {
+  const g = guildById(guildId);
+  const gc = guildCapsOf(guildId);
+  if (!g || !gc) return false;
+  if (gc.manageCategories || gc.manageChannels) return true;
+  const platform = g.platform ?? "kook";
+  for (const grp of g.groups) {
+    if (!grp.loose) {
+      const grpCaps = categoryCapsIn(guildId, platform, grp);
+      if (grpCaps && (grpCaps.canEdit || grpCaps.canDelete || grpCaps.canManagePermissions)) return true;
+    }
+    for (const c of grp.channels) {
+      const cCaps = channelCapsIn(guildId, platform, c);
+      if (cCaps && (cCaps.canEdit || cCaps.canDelete || cCaps.canManagePermissions)) return true;
+    }
+  }
+  return false;
+}
+
 export function channelPermsIn(guildId: string, platform: Platform, ch: Channel): number | null {
   const a = session.access[guildId];
   const meId = platformMeId(platform);
   if (a?.status !== "ready" || !a.data || !meId) return null;
-  return channelPerms(a.data, meId, ch.overwrites, effectiveUserOverwrites(platform, a.data, ch, meId));
+  return channelPerms(a.data, meId, ch.overwrites, ch.userOverwrites);
 }
 
 export function visibleIn(guildId: string, platform: Platform, ch: Channel): boolean {
-  const p = channelPermsIn(guildId, platform, ch);
-  if (platform === "oopz") return p !== null;
-  return p !== null && has(p, Perm.VIEW);
+  const caps = channelCapsIn(guildId, platform, ch);
+  if (platform === "oopz") return caps !== null;
+  return caps !== null && caps.canView;
+}
+
+function isInOopzVoiceRoom(platform: Platform, ch: Channel): boolean {
+  return (
+    platform === "oopz" &&
+    ch.type === "voice" &&
+    voice.channelId === ch.id &&
+    voiceActive() &&
+    voice.phase !== "connecting"
+  );
 }
 
 export function readableIn(guildId: string, platform: Platform, ch: Channel): boolean {
-  const p = channelPermsIn(guildId, platform, ch);
-  return p !== null && has(p, Perm.VIEW);
+  if (isInOopzVoiceRoom(platform, ch)) return true;
+  const caps = channelCapsIn(guildId, platform, ch);
+  return caps !== null && caps.canView;
 }
 
 export function voiceBlockIn(guildId: string, platform: Platform, ch: Channel): null | "loading" | "failed" | "denied" {
+  if (isInOopzVoiceRoom(platform, ch)) return null;
   const st = session.access[guildId]?.status;
   if (st === "failed") return "failed";
-  const p = channelPermsIn(guildId, platform, ch);
-  if (p === null) return st === "ready" ? "denied" : "loading";
-  return has(p, Perm.VIEW | Perm.VOICE_CONNECT) ? null : "denied";
+  const caps = channelCapsIn(guildId, platform, ch);
+  if (caps === null) return st === "ready" ? "denied" : "loading";
+  return caps.canConnectVoice ? null : "denied";
 }
 
 export function permsOf(channelId: string): number | null {
@@ -138,7 +198,7 @@ export async function checkChannelPerms(channelId: string, fresh = false): Promi
   const platform = guildPlatform(hit.guildId);
   const meId = platformMeId(platform);
   if (!cur || a?.status !== "ready" || !a.data || !meId) return null;
-  const r = checkPerms(a.data, meId, cur.channel.overwrites, effectiveUserOverwrites(platform, a.data, cur.channel, meId));
+  const r = checkPerms(a.data, meId, cur.channel.overwrites, cur.channel.userOverwrites);
   return { ...r, channelId, guildId: cur.guildId, name: cur.channel.name };
 }
 
@@ -155,8 +215,8 @@ export function readable(channelId: string): boolean {
 }
 
 export function denied(channelId: string): boolean {
-  const p = permsOf(channelId);
-  return p !== null && !has(p, Perm.VIEW);
+  const caps = channelCapsOf(channelId);
+  return caps !== null && !caps.canView;
 }
 
 function purgeHidden(guildId?: string) {
@@ -253,9 +313,9 @@ export function sendBlock(t: Target = ui.target): null | SendBlockReason {
   if (t.kind !== "channel") return "none";
   const st = session.access[t.guildId]?.status;
   if (st === "failed") return "failed";
-  const p = permsOf(t.channelId);
-  if (p === null) return st === "ready" ? "none" : "loading";
-  if (!has(p, Perm.VIEW | Perm.SEND)) return "denied";
+  const caps = channelCapsOf(t.channelId);
+  if (caps === null) return st === "ready" ? "none" : "loading";
+  if (!caps.canSend) return "denied";
   if (isUnjoinedKookVoice(t.channelId)) return "voice";
   return null;
 }

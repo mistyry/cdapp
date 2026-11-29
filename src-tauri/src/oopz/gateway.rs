@@ -1,3 +1,4 @@
+mod area_events;
 mod dispatch;
 mod markers;
 mod normalize;
@@ -5,6 +6,8 @@ mod protocol;
 mod session;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_area;
 #[cfg(test)]
 mod tests_render;
 

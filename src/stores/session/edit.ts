@@ -1,9 +1,8 @@
 import { createStore, produce, reconcile } from "solid-js/store";
 import { api, type Platform, type Raw } from "../../lib/api";
-import { has, Perm } from "../../lib/perms";
 import type { Message } from "../types";
 import { isText, parseEmbeds, parseOopzStickers } from "../../lib/content";
-import { isUnjoinedKookVoice, permsOf } from "./access";
+import { channelCapsOf, isUnjoinedKookVoice } from "./access";
 import { rememberRefs } from "./convert";
 import { deleted, fetchLogs, held, loading, markQuoteGone } from "./history";
 import { guildOf, guildOfAny, isDmKey, platformGen, platformMeId, report, scopedPlatform, session, setSession } from "./state";
@@ -106,8 +105,7 @@ export function canDelete(channelId: string, m: Message): boolean {
   if (isDmKey(channelId)) return m.author === me;
   if (!guildOf(channelId) || isUnjoinedKookVoice(channelId)) return false;
   if (m.author === me) return true;
-  const p = permsOf(channelId);
-  return p !== null && has(p, Perm.MANAGE_MESSAGES);
+  return Boolean(channelCapsOf(channelId)?.canManageMessages);
 }
 
 export function canReact(channelId: string): boolean {
@@ -115,8 +113,7 @@ export function canReact(channelId: string): boolean {
   if (!me) return false;
   if (isDmKey(channelId)) return true;
   if (isUnjoinedKookVoice(channelId)) return false;
-  const p = permsOf(channelId);
-  return p !== null && has(p, Perm.REACT);
+  return Boolean(channelCapsOf(channelId)?.canReact);
 }
 
 export const findMsg = (channelId: string, id: string) => session.messages[channelId]?.find((m) => m.id === id);

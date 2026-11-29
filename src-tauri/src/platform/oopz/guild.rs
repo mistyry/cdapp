@@ -104,7 +104,10 @@ pub(super) async fn channels(state: &Mutex<AppState>, guild_id: &str) -> AppResu
     })
     .await?;
 
-    let (mut channels, voice_ids) = parse_area_channels(&raw_channels)?;
+    let (mut channels, voice_ids, system_group_id) = parse_area_channels(&raw_channels)?;
+    if let Some(sys_gid) = system_group_id {
+        cache.set_system_group(guild_id, &sys_gid);
+    }
     if voice_ids.is_empty() {
         cache.record_channels(guild_id, &channels);
         return Ok(channels);
@@ -193,7 +196,13 @@ pub(super) async fn guild_access(
         Ok((cache, data))
     })
     .await?;
-    let access = parse_area_access(guild_id, &data)?;
+    let mut access = parse_area_access(guild_id, &data)?;
+    if let Some(sys_gid) = cache
+        .system_group(guild_id)
+        .or_else(|| cache.system_group(&access.guild_id))
+    {
+        access.system_group_id = sys_gid;
+    }
     let roles: Vec<(i64, String)> = access
         .roles
         .iter()

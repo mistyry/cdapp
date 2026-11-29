@@ -15,6 +15,45 @@ pub enum ChannelKind {
     Unknown,
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleKind {
+    Owner,
+    Everyone,
+    #[default]
+    Custom,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OopzChannelAccess {
+    pub access_enabled: bool,
+    pub text_control_enabled: bool,
+    pub text_roles: Vec<i64>,
+    pub voice_control_enabled: bool,
+    pub voice_roles: Vec<i64>,
+    pub article_control_enabled: bool,
+    pub article_roles: Vec<i64>,
+    pub text_gap_second: i64,
+    pub article_gap_second: i64,
+    pub comment_gap_second: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_quality: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_delay: String,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +79,22 @@ pub struct Channel {
     pub temp: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub raw_kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub topic: String,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub slow_mode: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub slow_mode_reply: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_quality: String,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub default_layout: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub sort_order: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_private: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oopz_access: Option<OopzChannelAccess>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -92,6 +147,8 @@ pub struct Role {
     pub position: i64,
     pub hoist: bool,
     pub permissions: u64,
+    pub kind: RoleKind,
+    pub rank: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,6 +163,13 @@ pub struct GuildAccess {
     pub private_channels: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub default_channel_id: String,
+    pub everyone_role_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_role_id: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub privilege_keys: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub system_group_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

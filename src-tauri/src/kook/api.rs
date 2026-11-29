@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use super::{BASE, CLIENT_VERSION, USER_AGENT};
 use crate::error::{AppError, AppResult};
 
+mod channel;
+mod channel_roles;
+#[cfg(test)]
+mod channel_tests;
 mod dm;
 mod guild;
 #[cfg(test)]
@@ -19,8 +23,12 @@ mod tests;
 mod user;
 mod voice;
 
+pub use self::channel::{KookChannelCreateReq, KookChannelDetail, KookChannelUpdateReq};
+pub use self::channel_roles::{
+    KookChannelPerms, KookMemberCandidate, KookOverwriteUpdated, KookUserOverwriteItem,
+};
 pub use self::dm::DM_PAGE;
-pub(crate) use self::guild::clear_guild_view_pool;
+pub(crate) use self::guild::{clear_guild_view_pool, invalidate_guild_view};
 pub use self::message::{HISTORY_PAGE, UPLOAD_LIMIT, check_upload, msg_type};
 
 static SHARED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
@@ -163,6 +171,81 @@ impl Api {
         Ok((final_url, content_type, bytes))
     }
 
+    pub(super) async fn send_v2(req: RequestBuilder) -> AppResult<Value> {
+        Self::finish_v2(req.send().await?).await
+    }
+
+    pub(super) async fn finish_v2(resp: reqwest::Response) -> AppResult<Value> {
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            return Err(unauthorized(&body));
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(AppError::RateLimited);
+        }
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return Ok(Value::Null);
+        }
+        if status.is_client_error() {
+            let err = resp.error_for_status_ref().map(|_| ()).unwrap_err();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            return Err(v2_client_error(status, &bytes).unwrap_or(AppError::Http(err)));
+        }
+        let bytes = resp.error_for_status()?.bytes().await?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        let body: Value = serde_json::from_slice(&bytes)?;
+        if let Value::Object(map) = &body
+            && let Some(code) = map.get("code").and_then(Value::as_i64).filter(|c| *c != 0)
+            && !map.contains_key("id")
+            && !map.contains_key("permission_overwrites")
+            && (map.contains_key("message") || map.contains_key("error"))
+        {
+            if code == 401 {
+                return Err(unauthorized(&body));
+            }
+            let message = extract_error_or_fallback(map.get("message"), map.get("error"));
+            return Err(AppError::Api { code, message });
+        }
+        Ok(body)
+    }
+
+    pub async fn get_v2<Q: Serialize + ?Sized>(&self, path: &str, query: &Q) -> AppResult<Value> {
+        Self::send_v2(self.request(Method::GET, path).query(query)).await
+    }
+
+    pub async fn post_v2<B: Serialize + ?Sized>(&self, path: &str, body: &B) -> AppResult<Value> {
+        Self::send_v2(self.request(Method::POST, path).json(body)).await
+    }
+
+    pub async fn patch_v2<B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: Option<&B>,
+    ) -> AppResult<Value> {
+        let req = self.request(Method::PATCH, path);
+        let req = match body {
+            Some(b) => req.json(b),
+            None => req,
+        };
+        Self::send_v2(req).await
+    }
+
+    pub async fn delete_v2<B: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: Option<&B>,
+    ) -> AppResult<Value> {
+        let req = self.request(Method::DELETE, path);
+        let req = match body {
+            Some(b) => req.json(b),
+            None => req,
+        };
+        Self::send_v2(req).await
+    }
+
     pub async fn get<Q: Serialize + ?Sized>(&self, path: &str, query: &Q) -> AppResult<Value> {
         Self::send(self.request(Method::GET, path).query(query)).await
     }
@@ -303,6 +386,15 @@ fn extract_error_message(val: Option<&Value>) -> String {
     }
 }
 
+fn extract_error_or_fallback(message: Option<&Value>, error: Option<&Value>) -> String {
+    let primary = extract_error_message(message);
+    if primary.is_empty() {
+        extract_error_message(error)
+    } else {
+        primary
+    }
+}
+
 pub(super) fn client_error(bytes: &[u8]) -> Option<AppError> {
     let body: Value = serde_json::from_slice(bytes).ok()?;
     let code = body
@@ -312,8 +404,23 @@ pub(super) fn client_error(bytes: &[u8]) -> Option<AppError> {
     if code == 401 {
         return Some(unauthorized(&body));
     }
-    let message = extract_error_message(body.get("message"));
+    let message = extract_error_or_fallback(body.get("message"), body.get("error"));
     Some(AppError::Api { code, message })
+}
+
+fn v2_client_error(status: reqwest::StatusCode, bytes: &[u8]) -> Option<AppError> {
+    if let Some(err) = client_error(bytes) {
+        return Some(err);
+    }
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    let message = extract_error_or_fallback(body.get("message"), body.get("error"));
+    if message.is_empty() {
+        return None;
+    }
+    Some(AppError::Api {
+        code: i64::from(status.as_u16()),
+        message,
+    })
 }
 
 fn unauthorized(body: &Value) -> AppError {

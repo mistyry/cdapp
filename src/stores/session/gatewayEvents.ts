@@ -150,6 +150,44 @@ export function onSystem(c: Raw | null, target = "", platformHint?: Platform) {
       if (session.guilds.some((g) => g.id === gid && g.loaded)) void reloadChannels(gid);
       break;
     }
+    case "oopz_group_create":
+    case "oopz_group_change":
+    case "oopz_group_delete":
+    case "oopz_group_drag":
+    case "oopz_channel_drag":
+    case "oopz_channel_delete": {
+      const area = String(body.area || target || "");
+      if (area && session.guilds.some((g) => g.id === area && g.loaded)) void reloadChannels(area);
+      break;
+    }
+    case "oopz_channel_create": {
+      const area = String(body.area || target || "");
+      if (!area) break;
+      const loaded = session.guilds.some((g) => g.id === area && g.loaded);
+      if (loaded) void reloadChannels(area);
+      if (Boolean(body.secret || body.accessControlEnabled) && (loaded || Boolean(session.access[area]))) {
+        void loadAccess(area, true);
+      }
+      break;
+    }
+    case "oopz_channel_setting_changed": {
+      const area = String(body.area || target || "");
+      if (!area) break;
+      const loaded = session.guilds.some((g) => g.id === area && g.loaded);
+      if (loaded) void reloadChannels(area);
+      if (loaded || Boolean(session.access[area])) void loadAccess(area, true);
+      break;
+    }
+    case "oopz_role_changed":
+    case "oopz_role_order_changed":
+    case "oopz_privilege_changed": {
+      const area = String(body.area || target || "");
+      if (area && session.guilds.some((g) => g.id === area)) {
+        void loadAccess(area, true);
+        invalidateMembers(area);
+      }
+      break;
+    }
     case "message_updated":
     case "updated_message":
       onUpdated(String(body.channel_id ?? ""), String(body.rong_id ?? body.msg_id ?? ""), body);

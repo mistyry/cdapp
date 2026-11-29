@@ -48,6 +48,16 @@ pub(crate) fn clear_guild_view_pool() {
     }
 }
 
+pub(crate) fn invalidate_guild_view(guild_id: &str) {
+    let guild_id = guild_id.trim();
+    if guild_id.is_empty() {
+        return;
+    }
+    if let Ok(mut pool) = guild_view_pool().lock() {
+        pool.inflight.retain(|(_, _, gid), _| gid != guild_id);
+    }
+}
+
 #[cfg(test)]
 pub(super) fn guild_view_inflight_count() -> usize {
     guild_view_pool()
@@ -62,6 +72,20 @@ pub(super) fn guild_view_inflight_mask(base: &str, token: Option<&str>, guild_id
         .lock()
         .ok()
         .and_then(|pool| pool.inflight.get(&key).map(|slot| slot.mask))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(super) fn guild_view_inflight_receivers(
+    base: &str,
+    token: Option<&str>,
+    guild_id: &str,
+) -> usize {
+    let key = (base.to_owned(), token_digest(token), guild_id.to_owned());
+    guild_view_pool()
+        .lock()
+        .ok()
+        .and_then(|pool| pool.inflight.get(&key).map(|slot| slot.tx.receiver_count()))
         .unwrap_or(0)
 }
 
@@ -110,9 +134,7 @@ enum ViewLookup {
 
 fn lookup_guild_view(key: GuildViewKey, caller_bit: u8) -> Option<ViewLookup> {
     let mut pool = guild_view_pool().lock().ok()?;
-    if let Some(slot) = pool.inflight.get_mut(&key)
-        && (slot.mask & caller_bit) == 0
-    {
+    if let Some(slot) = pool.inflight.get_mut(&key) {
         slot.mask |= caller_bit;
         return Some(ViewLookup::Wait(slot.tx.subscribe()));
     }

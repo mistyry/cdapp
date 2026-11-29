@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
@@ -94,6 +94,7 @@ struct Inner {
     official_stickers: HashMap<String, CachedSticker>,
     official_stickers_loaded: bool,
     area_roles: HashMap<String, HashMap<i64, String>>,
+    system_groups: HashMap<String, String>,
     gw_sub: Option<mpsc::UnboundedSender<GatewaySubCmd>>,
 }
 
@@ -225,6 +226,23 @@ impl OopzCache {
 
     pub(crate) fn record_channels(&self, area_id: &str, list: &[Channel]) {
         if let Ok(mut g) = self.inner.lock() {
+            let current_ids: HashSet<&str> = list.iter().map(|ch| ch.id.as_str()).collect();
+            let stale_ids: Vec<String> = g
+                .channel_area
+                .iter()
+                .filter(|(cid, area)| {
+                    area.as_str() == area_id && !current_ids.contains(cid.as_str())
+                })
+                .map(|(cid, _)| cid.clone())
+                .collect();
+            for cid in &stale_ids {
+                g.channel_area.remove(cid);
+                g.channel_kind.remove(cid);
+            }
+            if !stale_ids.is_empty() {
+                g.voice_user_channel
+                    .retain(|_, (_, cid)| !stale_ids.iter().any(|old| old == cid));
+            }
             let mut voice_ids = Vec::new();
             for ch in list {
                 g.channel_area.insert(ch.id.clone(), area_id.to_owned());
@@ -468,5 +486,58 @@ impl OopzCache {
             .lock()
             .ok()
             .and_then(|g| g.area_roles.get(area_id)?.get(&role_id).cloned())
+    }
+
+    pub(crate) fn set_system_group(&self, area: &str, group_id: &str) {
+        if area.is_empty() || group_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.system_groups.insert(area.to_owned(), group_id.to_owned());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn system_group(&self, area: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.system_groups.get(area).cloned())
+    }
+
+    pub(crate) fn record_channel_meta(&self, area: &str, channel_id: &str, kind: ChannelKind) {
+        if area.is_empty() || channel_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.channel_area
+                .insert(channel_id.to_owned(), area.to_owned());
+            g.channel_kind.insert(channel_id.to_owned(), kind);
+        }
+    }
+
+    pub(crate) fn remove_channel(&self, channel_id: &str) {
+        if channel_id.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.channel_area.remove(channel_id);
+            g.channel_kind.remove(channel_id);
+            g.voice_user_channel.retain(|_, (_, cid)| cid != channel_id);
+            let mut voice_changed = false;
+            for list in g.voice_channels.values_mut() {
+                let before = list.len();
+                list.retain(|cid| cid != channel_id);
+                if list.len() != before {
+                    voice_changed = true;
+                }
+            }
+            if voice_changed {
+                let all_voice: Vec<String> = g.voice_channels.values().flatten().cloned().collect();
+                if let Some(tx) = &g.gw_sub {
+                    let _ = tx.send(GatewaySubCmd::VoiceChannels(all_voice));
+                }
+            }
+        }
     }
 }

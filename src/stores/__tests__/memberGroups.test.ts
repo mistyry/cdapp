@@ -173,6 +173,29 @@ test("sortKookMembers 按 role.position ASC 排 hoist 组，普通在线其次�
   ]);
 });
 
+test("resolveHoistRole 与 sortKookMembers 优先按统一 role.rank 降序排序并忽略 everyone", async () => {
+  const { resolveHoistRole } = await import("../session/memberGroups");
+  const rankedRoles: Role[] = [
+    { id: 100, name: "域主", color: 0, position: 99999, hoist: true, permissions: 0, kind: "owner", rank: 99999 },
+    { id: 200, name: "管理员", color: 0, position: 99, hoist: true, permissions: 0, kind: "custom", rank: 99 },
+    { id: 300, name: "全体成员", color: 0, position: 1, hoist: true, permissions: 0, kind: "everyone", rank: 1 },
+  ];
+  expect(resolveHoistRole([300, 200, 100], rankedRoles)).toEqual({ hoistRoleId: 100, hoistRoleName: "域主" });
+  expect(resolveHoistRole([300], rankedRoles)).toEqual({ hoistRoleId: undefined, hoistRoleName: undefined });
+
+  const items: MemberDto[] = [
+    { ...mem("m200", true), hoistRoleId: 200, hoistRoleName: "管理员" },
+    { ...mem("m100", true), hoistRoleId: 100, hoistRoleName: "域主" },
+  ];
+  expect(sortKookMembers(items, rankedRoles).map((m) => m.id)).toEqual(["m100", "m200"]);
+
+  const kookRanked: Role[] = [
+    { id: 10, name: "高", color: 0, position: 1, hoist: true, permissions: 0, kind: "custom", rank: -1 },
+    { id: 20, name: "低", color: 0, position: 5, hoist: true, permissions: 0, kind: "custom", rank: -5 },
+  ];
+  expect(resolveHoistRole([20, 10], kookRanked)).toEqual({ hoistRoleId: 10, hoistRoleName: "高" });
+});
+
 test("跨页翻页推导一致在线数、preserveTail 清理消失的头页分组键且空页不覆写已有计数", async () => {
   auto.members = ({ page }) => {
     if (page === 1) {

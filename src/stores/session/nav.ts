@@ -1,6 +1,6 @@
 import { batch } from "solid-js";
 import { reconcile } from "solid-js/store";
-import { api, type Platform, type Raw } from "../../lib/api";
+import { api, errorKind, type Platform, type Raw } from "../../lib/api";
 import { parseFolders, type FolderDto } from "../../lib/guildFolders";
 import type { Channel, Guild } from "../types";
 import { closeViewer, pauseActiveAudio } from "../mediaViewer";
@@ -244,24 +244,180 @@ export async function selectChannel(id: string) {
 }
 
 const channelSeq = new Map<string, number>();
-export async function reloadChannels(guildId: string) {
-  const platform = guildPlatform(guildId);
-  const gen = platformGen(platform);
+
+type ReloadSlot = {
+  inFlight: Promise<void> | null;
+  pending: boolean;
+  tailTimer: ReturnType<typeof setTimeout> | null;
+  tailPromise: Promise<void> | null;
+  resolveTail: (() => void) | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  platform: Platform;
+  gen: number;
+};
+
+const reloadSlots = new Map<string, ReloadSlot>();
+export const RELOAD_COALESCE_MS = 120;
+export const RELOAD_RETRY_DELAYS = [1200, 2500] as const;
+
+function clearReloadTimers(slot: ReloadSlot) {
+  if (slot.tailTimer !== null) {
+    clearTimeout(slot.tailTimer);
+    slot.tailTimer = null;
+  }
+  if (slot.retryTimer !== null) {
+    clearTimeout(slot.retryTimer);
+    slot.retryTimer = null;
+  }
+  const done = slot.resolveTail;
+  slot.resolveTail = null;
+  slot.tailPromise = null;
+  done?.();
+}
+
+function cleanupSlotIfIdle(guildId: string, slot: ReloadSlot) {
+  if (
+    reloadSlots.get(guildId) === slot &&
+    !slot.inFlight &&
+    !slot.pending &&
+    slot.tailTimer === null &&
+    slot.retryTimer === null
+  ) {
+    reloadSlots.delete(guildId);
+  }
+}
+
+function scheduleTailReload(guildId: string, slot: ReloadSlot) {
+  if (slot.tailTimer !== null) return;
+  if (slot.retryTimer !== null) {
+    clearTimeout(slot.retryTimer);
+    slot.retryTimer = null;
+  }
+  let resolveTail!: () => void;
+  slot.tailPromise = new Promise<void>((r) => {
+    resolveTail = r;
+  });
+  slot.resolveTail = resolveTail;
+  slot.tailTimer = setTimeout(() => {
+    slot.tailTimer = null;
+    const finish = slot.resolveTail;
+    slot.resolveTail = null;
+    slot.tailPromise = null;
+    if (
+      reloadSlots.get(guildId) !== slot ||
+      slot.gen !== platformGen(slot.platform) ||
+      !session.guilds.some((g) => g.id === guildId)
+    ) {
+      finish?.();
+      cleanupSlotIfIdle(guildId, slot);
+      return;
+    }
+    void startReload(guildId, slot, 0).finally(() => finish?.());
+  }, RELOAD_COALESCE_MS);
+}
+
+function scheduleRateLimitRetry(guildId: string, slot: ReloadSlot, attempt: number) {
+  const delay = RELOAD_RETRY_DELAYS[attempt];
+  if (delay === undefined) return;
+  if (slot.retryTimer !== null) {
+    clearTimeout(slot.retryTimer);
+    slot.retryTimer = null;
+  }
+  slot.pending = false;
+  slot.retryTimer = setTimeout(() => {
+    slot.retryTimer = null;
+    if (
+      reloadSlots.get(guildId) !== slot ||
+      slot.gen !== platformGen(slot.platform) ||
+      !session.guilds.some((g) => g.id === guildId)
+    ) {
+      cleanupSlotIfIdle(guildId, slot);
+      return;
+    }
+    void startReload(guildId, slot, attempt + 1);
+  }, delay);
+}
+
+function startReload(guildId: string, slot: ReloadSlot, attempt: number): Promise<void> {
+  const { platform, gen } = slot;
   const seq = (channelSeq.get(guildId) ?? 0) + 1;
   channelSeq.set(guildId, seq);
-  try {
-    const groups = toGroups(await api.channels(guildId, scopedPlatform(platform)));
-    const i = session.guilds.findIndex((g) => g.id === guildId);
-    if (gen === platformGen(platform) && i >= 0 && channelSeq.get(guildId) === seq) {
-      batch(() => {
-        setSession("guilds", i, "groups", reconcile(groups, { key: "id" }));
-        setSession("guilds", i, "loaded", true);
-        setSession("guilds", i, "failed", false);
-      });
-      leaveHidden(guildId);
+  let rateLimited = false;
+  const task = (async () => {
+    try {
+      const groups = toGroups(await api.channels(guildId, scopedPlatform(platform)));
+      const i = session.guilds.findIndex((g) => g.id === guildId);
+      if (gen === platformGen(platform) && i >= 0 && channelSeq.get(guildId) === seq) {
+        batch(() => {
+          setSession("guilds", i, "groups", reconcile(groups, { key: "id" }));
+          setSession("guilds", i, "loaded", true);
+          setSession("guilds", i, "failed", false);
+        });
+        leaveHidden(guildId);
+      }
+    } catch (e) {
+      if (errorKind(e) === "rate_limited") rateLimited = true;
     }
-  } catch {
+  })();
+  const wrapped = task.finally(() => {
+    if (slot.inFlight === wrapped) slot.inFlight = null;
+    if (reloadSlots.get(guildId) !== slot || gen !== platformGen(platform)) {
+      cleanupSlotIfIdle(guildId, slot);
+      return;
+    }
+    if (rateLimited) {
+      if (attempt < RELOAD_RETRY_DELAYS.length) {
+        scheduleRateLimitRetry(guildId, slot, attempt);
+      } else {
+        slot.pending = false;
+        cleanupSlotIfIdle(guildId, slot);
+      }
+      return;
+    }
+    if (slot.pending) {
+      slot.pending = false;
+      scheduleTailReload(guildId, slot);
+      return;
+    }
+    cleanupSlotIfIdle(guildId, slot);
+  });
+  slot.inFlight = wrapped;
+  return wrapped;
+}
+
+export function reloadChannels(guildId: string): Promise<void> {
+  const platform = guildPlatform(guildId);
+  const gen = platformGen(platform);
+  let slot = reloadSlots.get(guildId);
+  if (slot && (slot.gen !== gen || slot.platform !== platform)) {
+    clearReloadTimers(slot);
+    reloadSlots.delete(guildId);
+    slot = undefined;
   }
+  if (!slot) {
+    slot = {
+      inFlight: null,
+      pending: false,
+      tailTimer: null,
+      tailPromise: null,
+      resolveTail: null,
+      retryTimer: null,
+      platform,
+      gen,
+    };
+    reloadSlots.set(guildId, slot);
+  }
+  if (slot.inFlight) {
+    slot.pending = true;
+    return slot.inFlight;
+  }
+  if (slot.tailTimer !== null && slot.tailPromise) {
+    return slot.tailPromise;
+  }
+  if (slot.retryTimer !== null) {
+    return Promise.resolve();
+  }
+  return startReload(guildId, slot, 0);
 }
 
 const pendingRefresh = new Map<string, ReturnType<typeof setTimeout>>();
@@ -278,9 +434,20 @@ export function refreshGuild(guildId: string) {
   }, REFRESH_DELAY));
 }
 
-export function resetNav() {
-  for (const t of pendingRefresh.values()) clearTimeout(t);
-  pendingRefresh.clear();
+export function resetNav(platform?: Platform) {
+  for (const [gid, t] of pendingRefresh) {
+    if (!platform || guildPlatform(gid) === platform) {
+      clearTimeout(t);
+      pendingRefresh.delete(gid);
+    }
+  }
+  for (const [gid, slot] of reloadSlots) {
+    if (!platform || slot.platform === platform) {
+      clearReloadTimers(slot);
+      reloadSlots.delete(gid);
+      channelSeq.delete(gid);
+    }
+  }
 }
 
 export async function retryAccess(guildId: string) {

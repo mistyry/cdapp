@@ -17,6 +17,11 @@ export function isMobileOs(os?: string): boolean {
   return typeof os === "string" && MOBILE_OS.has(os.trim().toLowerCase());
 }
 
+function roleRankDiff(a: Role, b: Role): number {
+  if (a.rank !== undefined && b.rank !== undefined) return b.rank - a.rank;
+  return a.position - b.position;
+}
+
 export function resolveHoistRole(
   roleIds: number[],
   accessRoles?: Role[],
@@ -27,10 +32,13 @@ export function resolveHoistRole(
   const owned = new Set(roleIds);
   let best: Role | undefined;
   for (const r of accessRoles) {
-    if (!r.hoist || r.id === 0 || !owned.has(r.id)) continue;
-    if (!best || r.position < best.position || (r.position === best.position && r.id < best.id)) {
+    if (!r.hoist || r.id === 0 || r.kind === "everyone" || !owned.has(r.id)) continue;
+    if (!best) {
       best = r;
+      continue;
     }
+    const cmp = roleRankDiff(r, best);
+    if (cmp < 0 || (cmp === 0 && r.id < best.id)) best = r;
   }
   return best
     ? { hoistRoleId: best.id, hoistRoleName: best.name || undefined }
@@ -124,9 +132,9 @@ export function groupMembers(
 }
 
 export function sortKookMembers(items: MemberDto[], accessRoles?: Role[]): MemberDto[] {
-  const posMap = new Map<number, number>();
+  const roleMap = new Map<number, Role>();
   if (accessRoles) {
-    for (const r of accessRoles) posMap.set(r.id, r.position);
+    for (const r of accessRoles) roleMap.set(r.id, r);
   }
   const firstOrder = new Map<number, number>();
   items.forEach((m, idx) => {
@@ -143,9 +151,14 @@ export function sortKookMembers(items: MemberDto[], accessRoles?: Role[]): Membe
       const ra = a.hoistRoleId!;
       const rb = b.hoistRoleId!;
       if (ra !== rb) {
-        const pa = posMap.get(ra) ?? Number.MAX_SAFE_INTEGER;
-        const pb = posMap.get(rb) ?? Number.MAX_SAFE_INTEGER;
-        if (pa !== pb) return pa - pb;
+        const roleA = roleMap.get(ra);
+        const roleB = roleMap.get(rb);
+        if (roleA && roleB) {
+          const cmp = roleRankDiff(roleA, roleB);
+          if (cmp !== 0) return cmp;
+        } else if (roleA || roleB) {
+          return roleA ? -1 : 1;
+        }
         return (firstOrder.get(ra) ?? 0) - (firstOrder.get(rb) ?? 0) || ra - rb;
       }
     }

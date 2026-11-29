@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::super::cache::{OopzCache, OopzVoiceBusEvent};
+use super::area_events::handle_area_frame;
 use super::normalize::{
     build_mention_part, collect_official_stickers, normalize_oopz_cards, normalize_oopz_message,
     resolve_dm_peer,
@@ -351,6 +352,7 @@ pub(super) fn handle_frame(frame: &Frame, self_uid: &str, cache: &OopzCache) -> 
         19 | 20 => handle_voice_presence(&frame.body, frame.event == 20, cache),
         33 => handle_live_frame(&frame.body, cache),
         11 | 13 | 17 => handle_control_frame(frame.event, &frame.body, self_uid, cache),
+        14 | 15 | 18 | 52 | 53 | 59..=64 => handle_area_frame(frame.event, &frame.body, cache),
         _ => Vec::new(),
     }
 }

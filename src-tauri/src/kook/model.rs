@@ -2,8 +2,8 @@ use serde_json::Value;
 
 pub use crate::platform::types::{
     Asset, Channel, ChannelKind, ChannelUnread, DmChat, DmPage, DmSent, DmUser, GuildAccess,
-    History, LiveInfo, Member, MemberPage, MessageLocation, Overwrite, Page, Role, UserOverwrite,
-    VoiceUser,
+    History, LiveInfo, Member, MemberPage, MessageLocation, Overwrite, Page, Role, RoleKind,
+    UserOverwrite, VoiceUser,
 };
 
 mod channel;

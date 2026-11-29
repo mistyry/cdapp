@@ -1,5 +1,21 @@
 import { expect, test } from "bun:test";
-import { ALL, basePerms, bitOf, channelPerms, checkPerms, has, Perm, type GuildAccess } from "../perms";
+import {
+  ALL,
+  KOOK_CHANNEL_PERM_GROUPS,
+  PERM_NAMES,
+  Perm,
+  basePerms,
+  bitOf,
+  channelPerms,
+  checkKookSelfLock,
+  checkPerms,
+  has,
+  kookCategoryCaps,
+  kookChannelCaps,
+  kookChannelPermGroupsFor,
+  kookGuildCaps,
+  type GuildAccess,
+} from "../perms";
 
 const role = (id: number, permissions: number) => ({ id, name: "", color: 0, position: id, hoist: false, permissions });
 const g = (p: Partial<GuildAccess>): GuildAccess => ({ guildId: "g", ownerId: "o", master: false, myRoles: [], roles: [role(0, Perm.VIEW | Perm.SEND)], ...p });
@@ -51,9 +67,19 @@ test("checkPerms 区分服务器主与管理员", () => {
   expect(r.bits.every((b) => b.granted)).toBe(true);
 });
 
-test("checkPerms 列出未命名的已授予位", () => {
-  const r = checkPerms(g({ roles: [role(0, Perm.VIEW | (1 << 29))] }), "me");
-  expect(r.bits.find((b) => b.bit === 29)).toEqual({ bit: 29, name: null, granted: true });
+test("bit 28 至 32 具备官方名称且未命名高位仍列出", () => {
+  expect(PERM_NAMES[28]).toBe("屏幕分享");
+  expect(PERM_NAMES[29]).toBe("回复帖子");
+  expect(PERM_NAMES[30]).toBe("开启录音");
+  expect(PERM_NAMES[31]).toBe("发起组队");
+  expect(PERM_NAMES[32]).toBe("玩小游戏");
+  expect(Perm.LAUNCH_TEAM).toBe(2 ** 31);
+  expect(Perm.MINI_GAME).toBe(2 ** 32);
+  const r = checkPerms(g({ roles: [role(0, Perm.VIEW + Perm.REPLY_POST + Perm.LAUNCH_TEAM + Perm.MINI_GAME + bitOf(33))] }), "me");
+  expect(r.bits.find((b) => b.bit === 29)).toEqual({ bit: 29, name: "回复帖子", granted: true });
+  expect(r.bits.find((b) => b.bit === 31)).toEqual({ bit: 31, name: "发起组队", granted: true });
+  expect(r.bits.find((b) => b.bit === 32)).toEqual({ bit: 32, name: "玩小游戏", granted: true });
+  expect(r.bits.find((b) => b.bit === 33)).toEqual({ bit: 33, name: null, granted: true });
 });
 
 test("超过 32 位的权限位不被截断", () => {
@@ -105,4 +131,174 @@ test("全部 53 位安全整数位运算与 checkPerms 逐位等价", () => {
   expect(has(b52 + Perm.VIEW, b52 + Perm.VIEW)).toBe(true);
   expect(has(b52 + Perm.VIEW, b52 + Perm.SEND)).toBe(false);
   expect(has(0, -1)).toBe(true);
+});
+
+test("KOOK MANAGE_CHANNELS 与 MANAGE_ROLES 严格分离，帖子频道区分发帖与回复", () => {
+  const onlyChan = g({ myRoles: [5], roles: [role(0, Perm.VIEW), role(5, Perm.MANAGE_CHANNELS)] });
+  expect(kookGuildCaps(onlyChan)).toMatchObject({ manageCategories: true, manageChannels: true, manageRoles: false, assignMemberRoles: false });
+  expect(kookChannelCaps(onlyChan, "me", { id: "c1", type: "text" })).toMatchObject({
+    canEdit: true,
+    canDelete: true,
+    canManagePermissions: false,
+    canSort: true,
+  });
+  expect(kookCategoryCaps(onlyChan, "me", { id: "cat1" })).toMatchObject({
+    canEdit: true,
+    canDelete: true,
+    canManagePermissions: false,
+    canSort: true,
+  });
+
+  const onlyRole = g({ myRoles: [6], roles: [role(0, Perm.VIEW), role(6, Perm.MANAGE_ROLES)] });
+  expect(kookGuildCaps(onlyRole)).toMatchObject({ manageCategories: false, manageChannels: false, manageRoles: true, assignMemberRoles: true });
+  expect(kookChannelCaps(onlyRole, "me", { id: "c1", type: "text" })).toMatchObject({
+    canEdit: false,
+    canDelete: false,
+    canManagePermissions: true,
+    canSort: false,
+  });
+  expect(kookCategoryCaps(onlyRole, "me", { id: "cat1" })).toMatchObject({
+    canEdit: false,
+    canDelete: false,
+    canManagePermissions: true,
+    canSort: false,
+  });
+  expect(kookCategoryCaps(onlyChan, "me", { id: "_0", loose: true })).toMatchObject({
+    canEdit: false,
+    canDelete: false,
+    canManagePermissions: false,
+    canSort: false,
+  });
+
+  const replyOnly = g({ roles: [role(0, Perm.VIEW + Perm.REPLY_POST)] });
+  expect(kookChannelCaps(replyOnly, "me", { id: "art1", type: "unknown", article: true })).toMatchObject({
+    canView: true,
+    canPostArticle: false,
+    canReplyArticle: true,
+    restrictedBadge: "readonly",
+  });
+  const postOnly = g({ roles: [role(0, Perm.VIEW + Perm.SEND)] });
+  expect(kookChannelCaps(postOnly, "me", { id: "art2", type: "unknown", article: true })).toMatchObject({
+    canView: true,
+    canPostArticle: true,
+    canReplyArticle: false,
+    restrictedBadge: "none",
+  });
+});
+
+test("KOOK canSort 遵守频道与分组显式拒绝且拒绝仅局部授予 MANAGE_CHANNELS 的排序", () => {
+  const guildMgr = g({
+    myRoles: [5],
+    roles: [role(0, Perm.VIEW), role(5, Perm.MANAGE_CHANNELS)],
+  });
+  const deniedCh = {
+    id: "c-denied",
+    type: "text" as const,
+    overwrites: [{ roleId: 5, allow: 0, deny: Perm.MANAGE_CHANNELS }],
+  };
+  const deniedCat = {
+    id: "cat-denied",
+    overwrites: [{ roleId: 5, allow: 0, deny: Perm.MANAGE_CHANNELS }],
+  };
+  expect(kookChannelCaps(guildMgr, "me", deniedCh)).toMatchObject({
+    canEdit: false,
+    canDelete: false,
+    canSort: false,
+  });
+  expect(kookCategoryCaps(guildMgr, "me", deniedCat)).toMatchObject({
+    canEdit: false,
+    canDelete: false,
+    canSort: false,
+  });
+
+  const localOnly = g({ myRoles: [5], roles: [role(0, Perm.VIEW), role(5, 0)] });
+  const localCh = {
+    id: "c-local",
+    type: "text" as const,
+    overwrites: [{ roleId: 5, allow: Perm.MANAGE_CHANNELS, deny: 0 }],
+  };
+  const localCat = {
+    id: "cat-local",
+    overwrites: [{ roleId: 5, allow: Perm.MANAGE_CHANNELS, deny: 0 }],
+  };
+  expect(kookChannelCaps(localOnly, "me", localCh)).toMatchObject({
+    canEdit: true,
+    canDelete: true,
+    canSort: false,
+  });
+  expect(kookCategoryCaps(localOnly, "me", localCat)).toMatchObject({
+    canEdit: true,
+    canDelete: true,
+    canSort: false,
+  });
+});
+
+test("checkKookSelfLock 检测非服主非管理员自锁并排除服主与管理员", () => {
+  const roleMgr = g({ myRoles: [5], roles: [role(0, Perm.VIEW), role(5, Perm.MANAGE_ROLES)] });
+  expect(checkKookSelfLock(roleMgr, "me", [], [], { roleId: 5 }, 0, Perm.MANAGE_ROLES)).toBe(true);
+  expect(checkKookSelfLock(roleMgr, "me", [], [], { roleId: 0 }, 0, Perm.MANAGE_ROLES)).toBe(true);
+  expect(
+    checkKookSelfLock(
+      roleMgr,
+      "me",
+      [{ roleId: 5, allow: Perm.MANAGE_ROLES, deny: 0 }],
+      [],
+      { roleId: 0 },
+      0,
+      Perm.MANAGE_ROLES,
+    ),
+  ).toBe(false);
+  expect(checkKookSelfLock(roleMgr, "me", [], [], { userId: "me" }, 0, Perm.MANAGE_ROLES)).toBe(true);
+  expect(checkKookSelfLock(roleMgr, "me", [], [], { userId: "other" }, 0, Perm.MANAGE_ROLES)).toBe(false);
+  expect(checkKookSelfLock(roleMgr, "me", [], [], { roleId: 5 }, Perm.MANAGE_ROLES, Perm.MANAGE_ROLES)).toBe(true);
+
+  const channelOnlyMgr = g({ myRoles: [5], roles: [role(0, Perm.VIEW), role(5, 0)] });
+  expect(
+    checkKookSelfLock(
+      channelOnlyMgr,
+      "me",
+      [{ roleId: 5, allow: Perm.MANAGE_ROLES, deny: 0 }],
+      [],
+      { roleId: 5 },
+      0,
+      0,
+    ),
+  ).toBe(true);
+  expect(checkKookSelfLock(channelOnlyMgr, "me", [], [], { roleId: 5 }, 0, Perm.MANAGE_ROLES)).toBe(false);
+
+  const master = g({ master: true });
+  const admin = g({ myRoles: [5], roles: [role(0, 0), role(5, Perm.ADMIN)] });
+  expect(checkKookSelfLock(master, "me", [], [], { userId: "me" }, 0, Perm.MANAGE_ROLES)).toBe(false);
+  expect(checkKookSelfLock(admin, "me", [], [], { userId: "me" }, 0, Perm.MANAGE_ROLES)).toBe(false);
+});
+
+test("KOOK_CHANNEL_PERM_GROUPS 按频道类型过滤且对齐官方频道权限位", () => {
+  const catBits = KOOK_CHANNEL_PERM_GROUPS.flatMap((grp) => grp.items.map((x) => x.bit));
+  expect(new Set(catBits).size).toBe(catBits.length);
+  expect(KOOK_CHANNEL_PERM_GROUPS.map((grp) => ({ key: grp.key, bits: grp.items.map((x) => x.bit) }))).toEqual([
+    { key: "general", bits: [3, 5, 10, 11] },
+    { key: "text", bits: [12, 13, 14, 17, 18] },
+    { key: "article", bits: [29] },
+    { key: "voice", bits: [15, 16, 20, 22, 23, 24, 25, 27, 28, 30, 31] },
+  ]);
+  for (const excluded of [19, 21, 32]) {
+    expect(catBits.includes(excluded)).toBe(false);
+  }
+
+  const voiceGroups = kookChannelPermGroupsFor("voice");
+  expect(voiceGroups.map((x) => x.key)).toEqual(["general", "text", "voice"]);
+  const voiceItems = voiceGroups.flatMap((x) => x.items);
+  expect(voiceItems.find((x) => x.bit === 20)?.disabledWhenAllow).toEqual([15]);
+  expect(voiceItems.some((x) => x.bit === 29)).toBe(false);
+  expect(voiceItems.some((x) => x.bit === 31)).toBe(true);
+  expect(voiceItems.some((x) => x.bit === 32)).toBe(false);
+
+  const articleGroups = kookChannelPermGroupsFor("article");
+  expect(articleGroups.map((x) => x.key)).toEqual(["general", "text", "article"]);
+  expect(articleGroups.flatMap((x) => x.items).some((x) => x.bit === 29)).toBe(true);
+  expect(articleGroups.flatMap((x) => x.items).some((x) => x.bit === 15)).toBe(false);
+
+  const textGroups = kookChannelPermGroupsFor("text");
+  expect(textGroups.map((x) => x.key)).toEqual(["general", "text"]);
+  expect(textGroups.flatMap((x) => x.items).map((x) => x.bit)).toEqual([3, 5, 10, 11, 12, 13, 14, 17, 18]);
 });

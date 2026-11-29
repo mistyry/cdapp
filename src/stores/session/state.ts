@@ -3,7 +3,7 @@ import { isServer } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { errorText, type DmChatDto, type OopzProfile, type Platform } from "../../lib/api";
 import type { FolderDto } from "../../lib/guildFolders";
-import type { Access, Channel, DmList, Focus, Guild, History, MemberList, Message, Outgoing, Unread, User } from "../types";
+import type { Access, Channel, DmList, Focus, Group, Guild, History, MemberList, Message, Outgoing, Unread, User } from "../types";
 
 export type GatewayPhase = "offline" | "connecting" | "online" | "reconnecting" | "syncing";
 export type GatewayInfo = { reason: string; retryAt: number } | null;
@@ -61,6 +61,7 @@ export const accountGen = () => st.account;
 export const platformGen = (p: Platform) => (p === "oopz" ? st.oopzAccount : st.account);
 
 export type ChannelEntry = { guildId: string; guild: Guild; channel: Channel };
+export type CategoryEntry = { guildId: string; guild: Guild; group: Group };
 
 function buildGuildMap(): Map<string, Guild> {
   const m = new Map<string, Guild>();
@@ -82,11 +83,31 @@ function buildChannelMap(): Map<string, ChannelEntry> {
   return m;
 }
 
+function buildCategoryMap(): Map<string, CategoryEntry> {
+  const m = new Map<string, CategoryEntry>();
+  for (const g of session.guilds) {
+    for (const grp of g.groups) {
+      if (!grp.loose && !m.has(grp.id)) m.set(grp.id, { guildId: g.id, guild: g, group: grp });
+    }
+  }
+  return m;
+}
+
 const guildMap = isServer ? buildGuildMap : createRoot(() => createMemo(buildGuildMap));
 const channelMap = isServer ? buildChannelMap : createRoot(() => createMemo(buildChannelMap));
+const categoryMap = isServer ? buildCategoryMap : createRoot(() => createMemo(buildCategoryMap));
 
 export function guildById(guildId: string): Guild | undefined {
   return guildMap().get(guildId);
+}
+
+export function groupById(guildId: string, groupId: string): Group | undefined {
+  return guildById(guildId)?.groups.find((grp) => grp.id === groupId);
+}
+
+export function categoryById(categoryId: string): { guildId: string; group: Group } | undefined {
+  const hit = categoryMap().get(categoryId);
+  return hit ? { guildId: hit.guildId, group: hit.group } : undefined;
 }
 
 export const guildPlatform = (guildId: string): Platform => guildById(guildId)?.platform ?? "kook";

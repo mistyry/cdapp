@@ -2,25 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::super::{Channel, ChannelKind, GuildAccess, LiveInfo, Overwrite, Role, VoiceUser};
+use super::super::{
+    Channel, ChannelKind, GuildAccess, LiveInfo, OopzChannelAccess, Role, RoleKind, VoiceUser,
+};
 use crate::error::{AppError, AppResult};
+use crate::oopz::api::find_system_group_id_in_slice;
 use crate::oopz::cache::{CachedPerson, OopzCache};
 
-const VIEW_BIT: u64 = 1 << 11;
-const SEND_BIT: u64 = 1 << 12;
-const RECALL_BIT: u64 = 1 << 13;
-const UPLOAD_BIT: u64 = 1 << 14;
-const VOICE_CONNECT_BIT: u64 = 1 << 15;
-const MOVE_VOICE_BIT: u64 = 1 << 16;
-const MENTION_ALL_BIT: u64 = 1 << 17;
-const REACT_BIT: u64 = 1 << 18;
-const SPEAK_BIT: u64 = 1 << 23;
-const DISABLE_VOICE_BIT: u64 = 1 << 25;
-const MANAGE_CHANNEL_BIT: u64 = 1 << 5;
-const REMOVE_MEMBER_BIT: u64 = 1 << 6;
-const BLOCK_MEMBER_BIT: u64 = 1 << 7;
-const BASE_MEMBER_BITS: u64 =
-    VIEW_BIT | SEND_BIT | UPLOAD_BIT | VOICE_CONNECT_BIT | REACT_BIT | SPEAK_BIT;
 const TEXT_SENTINEL_LIMIT: u64 = 2_147_483_647;
 
 pub(super) fn str_field(v: &Value, key: &str) -> String {
@@ -75,26 +63,6 @@ fn string_list(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn privilege_bits(privileges: &Value) -> u64 {
-    let mut bits = BASE_MEMBER_BITS;
-    let Some(arr) = privileges.as_array() else {
-        return bits;
-    };
-    for key in arr.iter().filter_map(Value::as_str) {
-        bits |= match key {
-            "MANAGE_CHANNEL" => MANAGE_CHANNEL_BIT,
-            "REMOVE_MEMBER" => REMOVE_MEMBER_BIT,
-            "BLOCK_MEMBER" => BLOCK_MEMBER_BIT,
-            "RECALL_MESSAGE" => RECALL_BIT,
-            "MOVE_VOICE" => MOVE_VOICE_BIT,
-            "MENTION_ALL" => MENTION_ALL_BIT,
-            "DISABLE_VOICE" => DISABLE_VOICE_BIT,
-            _ => 0,
-        };
-    }
-    bits
-}
-
 pub(super) fn parse_subscribed_areas(data: &Value) -> AppResult<Value> {
     let Value::Array(items) = data else {
         return Err(AppError::Format("域列表响应格式异常".into()));
@@ -128,27 +96,37 @@ pub(super) fn parse_area_access(area_id: &str, data: &Value) -> AppResult<GuildA
     let role_info = data.get("areaRoleInfos").unwrap_or(&Value::Null);
     let master = bool_field(role_info, "isOwner");
     let my_roles = id_list(role_info, "roles");
-    let base_bits = privilege_bits(role_info.get("privilegeKeys").unwrap_or(&Value::Null));
-    let mut roles = vec![Role {
-        id: 0,
-        name: "全体成员".into(),
-        color: 0,
-        position: 0,
-        hoist: false,
-        permissions: base_bits,
-    }];
+    let privilege_keys = string_list(role_info, "privilegeKeys");
+    let mut roles = Vec::new();
+    let mut everyone_role_id = 0_i64;
+    let mut owner_role_id = None;
     if let Some(list) = data.get("roleList").and_then(Value::as_array) {
         for r in list {
             let Some(id) = int_field(r, "roleID").filter(|&id| id != 0) else {
                 continue;
             };
+            let role_type = int_field(r, "type").unwrap_or(3);
+            let kind = match role_type {
+                1 => {
+                    owner_role_id = Some(id);
+                    RoleKind::Owner
+                }
+                2 => {
+                    everyone_role_id = id;
+                    RoleKind::Everyone
+                }
+                _ => RoleKind::Custom,
+            };
+            let sort = int_field(r, "sort").unwrap_or(0);
             roles.push(Role {
                 id,
                 name: str_field(r, "name"),
                 color: 0,
-                position: int_field(r, "sort").unwrap_or(0),
+                position: sort,
                 hoist: bool_field(r, "isDisplay"),
                 permissions: 0,
+                kind,
+                rank: sort,
             });
         }
     }
@@ -171,6 +149,10 @@ pub(super) fn parse_area_access(area_id: &str, data: &Value) -> AppResult<GuildA
         roles,
         private_channels: string_list(data, "privateChannels"),
         default_channel_id,
+        everyone_role_id,
+        owner_role_id,
+        privilege_keys,
+        system_group_id: String::new(),
     })
 }
 
@@ -183,44 +165,39 @@ fn classify_channel_type(raw_kind: &str) -> (ChannelKind, i64, String) {
     }
 }
 
-fn build_overwrites(kind: ChannelKind, secret: bool, settings: &Value) -> Vec<Overwrite> {
-    let mut overwrites = Vec::new();
-    if secret {
-        overwrites.push(Overwrite {
-            role_id: 0,
-            allow: 0,
-            deny: VIEW_BIT | VOICE_CONNECT_BIT,
-        });
+fn channel_bucket(kind: ChannelKind) -> u8 {
+    match kind {
+        ChannelKind::Text | ChannelKind::Article => 0,
+        ChannelKind::Voice => 1,
+        _ => 2,
     }
-    if kind == ChannelKind::Text && bool_field(settings, "textControlEnabled") {
-        overwrites.push(Overwrite {
-            role_id: 0,
-            allow: 0,
-            deny: SEND_BIT,
-        });
-        for role_id in id_list(settings, "textRoles") {
-            overwrites.push(Overwrite {
-                role_id,
-                allow: SEND_BIT,
-                deny: 0,
-            });
-        }
+}
+
+fn parse_oopz_access(
+    raw: &Value,
+    settings: &Value,
+    secret: bool,
+    has_password: bool,
+) -> OopzChannelAccess {
+    let access_enabled = settings
+        .get("accessControlEnabled")
+        .or_else(|| raw.get("accessControlEnabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(secret && !has_password);
+    OopzChannelAccess {
+        access_enabled,
+        text_control_enabled: bool_field(settings, "textControlEnabled"),
+        text_roles: id_list(settings, "textRoles"),
+        voice_control_enabled: bool_field(settings, "voiceControlEnabled"),
+        voice_roles: id_list(settings, "voiceRoles"),
+        article_control_enabled: bool_field(settings, "articleControlEnabled"),
+        article_roles: id_list(settings, "articleRoles"),
+        text_gap_second: int_field(settings, "textGapSecond").unwrap_or(0),
+        article_gap_second: int_field(settings, "articleGapSecond").unwrap_or(0),
+        comment_gap_second: int_field(settings, "commentGapSecond").unwrap_or(0),
+        voice_quality: str_field(settings, "voiceQuality"),
+        voice_delay: str_field(settings, "voiceDelay"),
     }
-    if kind == ChannelKind::Voice && bool_field(settings, "voiceControlEnabled") {
-        overwrites.push(Overwrite {
-            role_id: 0,
-            allow: 0,
-            deny: SPEAK_BIT,
-        });
-        for role_id in id_list(settings, "voiceRoles") {
-            overwrites.push(Overwrite {
-                role_id,
-                allow: SPEAK_BIT,
-                deny: 0,
-            });
-        }
-    }
-    overwrites
 }
 
 fn parse_channel_item(raw: &Value, parent_id: Option<String>, level: i64) -> Option<Channel> {
@@ -232,6 +209,7 @@ fn parse_channel_item(raw: &Value, parent_id: Option<String>, level: i64) -> Opt
     let (kind, raw_type, raw_kind) = classify_channel_type(&raw_type_str);
     let settings = raw.get("settings").filter(|v| v.is_object()).unwrap_or(raw);
     let secret = bool_field(raw, "secret");
+    let has_password = bool_field(raw, "hasPassword") || bool_field(settings, "hasPassword");
     let limit = if kind == ChannelKind::Voice {
         int_field(settings, "maxMember")
             .and_then(|n| u64::try_from(n).ok())
@@ -248,9 +226,9 @@ fn parse_channel_item(raw: &Value, parent_id: Option<String>, level: i64) -> Opt
         parent_id,
         level,
         limit,
-        overwrites: build_overwrites(kind, secret, settings),
+        overwrites: Vec::new(),
         user_overwrites: Vec::new(),
-        has_password: bool_field(raw, "hasPassword") || bool_field(settings, "hasPassword"),
+        has_password,
         permission_sync: false,
         users: Vec::new(),
         preview: String::new(),
@@ -258,10 +236,29 @@ fn parse_channel_item(raw: &Value, parent_id: Option<String>, level: i64) -> Opt
         home: str_field(raw, "tag") == "HOME_PAGE",
         temp: bool_field(raw, "isTemp"),
         raw_kind,
+        topic: String::new(),
+        slow_mode: 0,
+        slow_mode_reply: 0,
+        voice_quality: String::new(),
+        default_layout: 0,
+        sort_order: 0,
+        is_private: false,
+        oopz_access: Some(parse_oopz_access(raw, settings, secret, has_password)),
     })
 }
 
-pub(super) fn parse_area_channels(data: &Value) -> AppResult<(Vec<Channel>, Vec<String>)> {
+fn bucket_children(children: &[Value], parent_id: Option<&str>) -> Vec<Channel> {
+    let mut parsed: Vec<Channel> = children
+        .iter()
+        .filter_map(|child| parse_channel_item(child, parent_id.map(str::to_owned), 0))
+        .collect();
+    parsed.sort_by_key(|ch| channel_bucket(ch.kind));
+    parsed
+}
+
+pub(super) fn parse_area_channels(
+    data: &Value,
+) -> AppResult<(Vec<Channel>, Vec<String>, Option<String>)> {
     let Value::Array(groups) = data else {
         return Err(AppError::Format("频道列表响应格式异常".into()));
     };
@@ -272,6 +269,9 @@ pub(super) fn parse_area_channels(data: &Value) -> AppResult<(Vec<Channel>, Vec<
         .collect();
     ordered.sort_by_key(|&(sort, idx, _)| (sort, idx));
 
+    let ordered_refs: Vec<&Value> = ordered.iter().map(|(_, _, g)| *g).collect();
+    let system_group_id = find_system_group_id_in_slice(&ordered_refs);
+
     let mut out = Vec::new();
     let mut voice_ids = Vec::new();
     let mut root_level: i64 = 0;
@@ -279,21 +279,20 @@ pub(super) fn parse_area_channels(data: &Value) -> AppResult<(Vec<Channel>, Vec<
     for (_, _, group) in ordered {
         let group_id = str_field(group, "id");
         let group_name = str_field(group, "name");
-        let is_system = bool_field(group, "system") || group_name == "无分类";
+        let is_system = !group_id.is_empty() && system_group_id.as_deref() == Some(group_id.trim());
         let children = group
             .get("channels")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
 
         if is_system || group_id.is_empty() {
-            for child in children {
-                if let Some(ch) = parse_channel_item(child, None, root_level) {
-                    if ch.kind == ChannelKind::Voice {
-                        voice_ids.push(ch.id.clone());
-                    }
-                    out.push(ch);
-                    root_level += 1;
+            for mut ch in bucket_children(children, None) {
+                ch.level = root_level;
+                if ch.kind == ChannelKind::Voice {
+                    voice_ids.push(ch.id.clone());
                 }
+                out.push(ch);
+                root_level += 1;
             }
             continue;
         }
@@ -316,21 +315,30 @@ pub(super) fn parse_area_channels(data: &Value) -> AppResult<(Vec<Channel>, Vec<
             home: false,
             temp: false,
             raw_kind: String::new(),
+            topic: String::new(),
+            slow_mode: 0,
+            slow_mode_reply: 0,
+            voice_quality: String::new(),
+            default_layout: 0,
+            sort_order: 0,
+            is_private: false,
+            oopz_access: None,
         });
         root_level += 1;
 
-        for (child_idx, child) in children.iter().enumerate() {
-            let level = i64::try_from(child_idx).unwrap_or(i64::MAX);
-            if let Some(ch) = parse_channel_item(child, Some(group_id.clone()), level) {
-                if ch.kind == ChannelKind::Voice {
-                    voice_ids.push(ch.id.clone());
-                }
-                out.push(ch);
+        for (child_idx, mut ch) in bucket_children(children, Some(&group_id))
+            .into_iter()
+            .enumerate()
+        {
+            ch.level = i64::try_from(child_idx).unwrap_or(i64::MAX);
+            if ch.kind == ChannelKind::Voice {
+                voice_ids.push(ch.id.clone());
             }
+            out.push(ch);
         }
     }
 
-    Ok((out, voice_ids))
+    Ok((out, voice_ids, system_group_id))
 }
 
 fn parse_resolution_height(dimensions: &str) -> u32 {

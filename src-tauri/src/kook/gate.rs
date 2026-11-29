@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::model::{Channel, GuildAccess};
+use super::model::{Channel, GuildAccess, Overwrite, UserOverwrite};
 use super::perms;
 use crate::error::{AppError, AppResult};
 
@@ -66,6 +66,136 @@ impl Gate {
         self.channels.retain(|_, (g, _)| ids.contains(g));
     }
 
+    fn bump_channels_seq(&mut self, guild_id: &str) {
+        if guild_id.is_empty() {
+            return;
+        }
+        let ticket = self.ticket();
+        self.channels_seq.insert(guild_id.to_owned(), ticket);
+    }
+
+    pub fn upsert_channel(
+        &mut self,
+        guild_id: &str,
+        mut channel: Channel,
+        has_overwrites: bool,
+        has_user_overwrites: bool,
+    ) {
+        if guild_id.is_empty() || channel.id.is_empty() {
+            return;
+        }
+        if let Some((_, prev)) = self.channels.get(&channel.id) {
+            if !has_overwrites {
+                channel.overwrites.clone_from(&prev.overwrites);
+            }
+            if !has_user_overwrites {
+                channel.user_overwrites.clone_from(&prev.user_overwrites);
+            }
+        }
+        self.bump_channels_seq(guild_id);
+        self.channels
+            .insert(channel.id.clone(), (guild_id.to_owned(), channel));
+    }
+
+    pub fn remove_channel(&mut self, channel_id: &str) {
+        let mut guild_id = self.channels.remove(channel_id).map(|(g, _)| g);
+        for (g, ch) in self.channels.values_mut() {
+            if ch.parent_id.as_deref() == Some(channel_id) {
+                ch.parent_id = None;
+                if guild_id.is_none() {
+                    guild_id = Some(g.clone());
+                }
+            }
+        }
+        if let Some(gid) = guild_id {
+            self.bump_channels_seq(&gid);
+        }
+    }
+
+    pub fn set_channel_overwrites(
+        &mut self,
+        channel_id: &str,
+        permission_sync: bool,
+        overwrites: Vec<Overwrite>,
+        user_overwrites: Vec<UserOverwrite>,
+    ) {
+        let Some((guild_id, ch)) = self.channels.get_mut(channel_id) else {
+            return;
+        };
+        let gid = guild_id.clone();
+        ch.permission_sync = permission_sync;
+        ch.overwrites = overwrites;
+        ch.user_overwrites = user_overwrites;
+        self.bump_channels_seq(&gid);
+    }
+
+    pub fn patch_channel_overwrite(
+        &mut self,
+        channel_id: &str,
+        role_id: Option<i64>,
+        user_id: Option<&str>,
+        allow: u64,
+        deny: u64,
+    ) {
+        let Some((guild_id, ch)) = self.channels.get_mut(channel_id) else {
+            return;
+        };
+        let gid = guild_id.clone();
+        ch.permission_sync = false;
+        if let Some(rid) = role_id {
+            if let Some(existing) = ch.overwrites.iter_mut().find(|o| o.role_id == rid) {
+                existing.allow = allow;
+                existing.deny = deny;
+            } else {
+                ch.overwrites.push(Overwrite {
+                    role_id: rid,
+                    allow,
+                    deny,
+                });
+            }
+        } else if let Some(uid) = user_id.filter(|s| !s.is_empty()) {
+            if let Some(existing) = ch.user_overwrites.iter_mut().find(|u| u.user_id == uid) {
+                existing.allow = allow;
+                existing.deny = deny;
+            } else {
+                ch.user_overwrites.push(UserOverwrite {
+                    user_id: uid.to_owned(),
+                    allow,
+                    deny,
+                });
+            }
+        }
+        self.bump_channels_seq(&gid);
+    }
+
+    pub fn remove_channel_overwrite(
+        &mut self,
+        channel_id: &str,
+        role_id: Option<i64>,
+        user_id: Option<&str>,
+    ) {
+        let Some((guild_id, ch)) = self.channels.get_mut(channel_id) else {
+            return;
+        };
+        let gid = guild_id.clone();
+        ch.permission_sync = false;
+        if let Some(rid) = role_id {
+            ch.overwrites.retain(|o| o.role_id != rid);
+        } else if let Some(uid) = user_id.filter(|s| !s.is_empty()) {
+            ch.user_overwrites.retain(|u| u.user_id != uid);
+        }
+        self.bump_channels_seq(&gid);
+    }
+
+    pub fn set_channel_permission_sync(&mut self, channel_id: &str, permission_sync: bool) {
+        let Some((guild_id, ch)) = self.channels.get_mut(channel_id) else {
+            return;
+        };
+        let gid = guild_id.clone();
+        ch.permission_sync = permission_sync;
+        self.bump_channels_seq(&gid);
+    }
+
     #[must_use]
     pub fn knows(&self, channel_id: &str) -> bool {
         self.channels.contains_key(channel_id)
@@ -125,7 +255,7 @@ fn fresher(map: &mut HashMap<String, u64>, guild_id: &str, ticket: u64) -> bool 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kook::model::{Overwrite, Role};
+    use crate::kook::model::{Overwrite, Role, RoleKind};
     use serde_json::json;
 
     fn gate(deny: u64, everyone: u64) -> Gate {
@@ -148,9 +278,15 @@ mod tests {
                     position: 0,
                     hoist: false,
                     permissions: everyone,
+                    kind: RoleKind::Everyone,
+                    rank: i64::MIN,
                 }],
                 private_channels: Vec::new(),
                 default_channel_id: String::new(),
+                everyone_role_id: 0,
+                owner_role_id: None,
+                privilege_keys: Vec::new(),
+                system_group_id: String::new(),
             },
             t,
         );
@@ -230,5 +366,109 @@ mod tests {
         g.retain_guilds(&std::collections::HashSet::new());
         assert!(!g.knows("c"));
         assert!(g.check("c", Need::Read).is_err());
+    }
+
+    #[test]
+    fn local_mutations_update_and_remove_channels_and_overwrites() {
+        let mut g = gate(0, ALLP);
+        let child =
+            Channel::from_raw(&json!({"id": "ch2", "type": 1, "parent_id": "cat1"})).unwrap();
+        let cat = Channel::from_raw(&json!({"id": "cat1", "type": 0, "is_category": 1})).unwrap();
+        g.upsert_channel("g", cat, true, true);
+        g.upsert_channel("g", child, true, true);
+        assert!(g.check("ch2", Need::Send).is_ok());
+
+        g.patch_channel_overwrite("ch2", Some(0), None, 0, perms::SEND);
+        assert!(g.check("ch2", Need::Send).is_err());
+        assert!(g.check("ch2", Need::Read).is_ok());
+
+        g.patch_channel_overwrite("ch2", None, Some("me"), perms::SEND, 0);
+        assert!(g.check("ch2", Need::Send).is_ok());
+
+        g.remove_channel_overwrite("ch2", None, Some("me"));
+        assert!(g.check("ch2", Need::Send).is_err());
+
+        g.set_channel_overwrites("ch2", true, Vec::new(), Vec::new());
+        assert!(g.check("ch2", Need::Send).is_ok());
+
+        g.remove_channel("cat1");
+        assert!(!g.knows("cat1"));
+        assert!(g.knows("ch2"));
+        assert_eq!(g.channels.get("ch2").unwrap().1.parent_id, None);
+    }
+
+    #[test]
+    fn upsert_channel_preserves_overwrites_when_fields_omitted() {
+        let mut g = gate(perms::SEND, ALLP);
+        g.patch_channel_overwrite("c", None, Some("me"), perms::SEND, 0);
+        assert!(g.check("c", Need::Send).is_ok());
+
+        let partial = Channel::from_raw(&json!({"id": "c", "name": "renamed", "type": 2})).unwrap();
+        g.upsert_channel("g", partial, false, false);
+        let saved = &g.channels.get("c").unwrap().1;
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.overwrites.len(), 1);
+        assert_eq!(saved.user_overwrites.len(), 1);
+        assert!(g.check("c", Need::Send).is_ok());
+
+        let clear_roles_only = Channel::from_raw(&json!({"id": "c", "type": 2})).unwrap();
+        g.upsert_channel("g", clear_roles_only, true, false);
+        let saved = &g.channels.get("c").unwrap().1;
+        assert_eq!(saved.overwrites, Vec::new());
+        assert_eq!(saved.user_overwrites.len(), 1);
+    }
+
+    #[test]
+    fn all_local_mutations_bump_channels_seq_and_reject_stale_set_channels() {
+        let mut g = gate(0, ALLP);
+        let stale_list = vec![Channel::from_raw(&json!({"id": "stale", "type": 1})).unwrap()];
+
+        let t1 = g.ticket();
+        g.upsert_channel(
+            "g",
+            Channel::from_raw(&json!({"id": "ch1", "type": 1})).unwrap(),
+            true,
+            true,
+        );
+        g.set_channels("g", &stale_list, t1);
+        assert!(g.knows("ch1") && !g.knows("stale"));
+
+        let t2 = g.ticket();
+        g.patch_channel_overwrite("ch1", Some(0), None, 0, perms::SEND);
+        g.set_channels("g", &stale_list, t2);
+        assert!(g.check("ch1", Need::Send).is_err() && !g.knows("stale"));
+
+        let t3 = g.ticket();
+        g.remove_channel_overwrite("ch1", Some(0), None);
+        g.set_channels("g", &stale_list, t3);
+        assert!(g.check("ch1", Need::Send).is_ok() && !g.knows("stale"));
+
+        let t4 = g.ticket();
+        g.set_channel_permission_sync("ch1", true);
+        g.set_channels("g", &stale_list, t4);
+        assert!(g.channels.get("ch1").unwrap().1.permission_sync && !g.knows("stale"));
+
+        let t5 = g.ticket();
+        g.set_channel_overwrites(
+            "ch1",
+            false,
+            vec![Overwrite {
+                role_id: 0,
+                allow: 0,
+                deny: perms::VIEW,
+            }],
+            Vec::new(),
+        );
+        g.set_channels("g", &stale_list, t5);
+        assert!(g.check("ch1", Need::Read).is_err() && !g.knows("stale"));
+
+        let t6 = g.ticket();
+        g.remove_channel("ch1");
+        g.set_channels("g", &stale_list, t6);
+        assert!(!g.knows("ch1") && !g.knows("stale"));
+
+        let fresh = g.ticket();
+        g.set_channels("g", &stale_list, fresh);
+        assert!(g.knows("stale"));
     }
 }

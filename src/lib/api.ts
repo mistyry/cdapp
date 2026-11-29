@@ -1,8 +1,35 @@
-import { invoke as rawInvoke, type Channel, type InvokeArgs, type InvokeOptions } from "@tauri-apps/api/core";
-import type { GuildAccess, Overwrite, UserOverwrite } from "./perms";
+import type { Channel } from "@tauri-apps/api/core";
+import type { GuildAccess, OopzChannelAccess, Overwrite, Role, RoleKind, UserOverwrite } from "./perms";
+import {
+  errorKind,
+  errorText,
+  invoke,
+  invokeOopz,
+  invokePlatform,
+  rawInvoke,
+  setOopzUnauthorizedHandler,
+  setUnauthorizedHandler,
+  withOptional,
+  type ErrorKind,
+  type Platform,
+  type Raw,
+} from "./api/invoke";
+import { kookChannelApi, type ChannelKind } from "./api/kookChannel";
+import { oopzChannelApi } from "./api/oopzChannel";
 
-export type Raw = Record<string, any>;
-export type Platform = "kook" | "oopz";
+export {
+  errorKind,
+  errorText,
+  setOopzUnauthorizedHandler,
+  setUnauthorizedHandler,
+  type ErrorKind,
+  type Platform,
+  type Raw,
+};
+export type { ChannelKind, GuildAccess as GuildAccessDto, OopzChannelAccess, Role as RoleDto, RoleKind };
+export * from "./api/kookChannel";
+export * from "./api/oopzChannel";
+
 export type QrStatus =
   | { status: "waiting" | "scanned" | "unknown" }
   | { status: "confirmed"; me?: Raw };
@@ -10,57 +37,6 @@ export type QrStatus =
 export type Restore = { status: "none" } | { status: "ready"; me: Raw } | { status: "expired"; message: string };
 export type OopzProfile = { uid: string; pid: string; name: string; avatar: string };
 export type OopzRestore = { status: "none" } | { status: "ready"; me: OopzProfile } | { status: "expired"; message: string };
-
-let onUnauthorized: (message: string, gen: number) => void = () => {};
-let generation: () => number = () => 0;
-export const setUnauthorizedHandler = (f: (message: string, gen: number) => void, gen: () => number) => {
-  onUnauthorized = f;
-  generation = gen;
-};
-
-let onOopzUnauthorized: (message: string, gen: number) => void = () => {};
-let oopzGeneration: () => number = () => 0;
-export const setOopzUnauthorizedHandler = (f: (message: string, gen: number) => void, gen: () => number) => {
-  onOopzUnauthorized = f;
-  oopzGeneration = gen;
-};
-
-async function invoke<T>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  const gen = generation();
-  try {
-    return await rawInvoke<T>(cmd, args, options);
-  } catch (e) {
-    if (errorKind(e) === "unauthorized") onUnauthorized(errorText(e), gen);
-    throw e;
-  }
-}
-
-function withOptional(base: Record<string, unknown>, extra?: Record<string, unknown>): InvokeArgs {
-  if (!extra) return base;
-  const out: Record<string, unknown> = { ...base };
-  let changed = false;
-  for (const [k, v] of Object.entries(extra)) {
-    if (v !== undefined) {
-      out[k] = v;
-      changed = true;
-    }
-  }
-  return changed ? out : base;
-}
-
-async function invokePlatform<T>(platform: Platform | undefined, cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
-  if (!platform || platform === "kook") {
-    const payload = platform ? { ...args, platform } : args;
-    return invoke<T>(cmd, payload, options);
-  }
-  const gen = oopzGeneration();
-  try {
-    return await rawInvoke<T>(cmd, { ...args, platform }, options);
-  } catch (e) {
-    if (errorKind(e) === "unauthorized") onOopzUnauthorized(errorText(e), gen);
-    throw e;
-  }
-}
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ThemeSnapshot = { mode: ThemeMode; revision: number };
@@ -96,12 +72,15 @@ export type AudioPrefs = { input: string | null; output: string | null; gain: nu
 export type DenoiseMode = "agora" | "rnnoise";
 
 export type ChannelDto = {
-  id: string; name: string; kind: "category" | "text" | "voice" | "article" | "radio" | "unknown"; rawType: number;
+  id: string; name: string; kind: ChannelKind; rawType: number;
   parentId: string | null; level: number; limit: number;
   overwrites?: Overwrite[]; userOverwrites?: UserOverwrite[];
   hasPassword?: boolean; permissionSync?: boolean;
   users?: VoiceUserDto[]; preview?: string;
   secret?: boolean; home?: boolean; temp?: boolean; rawKind?: string;
+  topic?: string; slowMode?: number; slowModeReply?: number;
+  voiceQuality?: string; defaultLayout?: number; sortOrder?: number;
+  isPrivate?: boolean; oopzAccess?: OopzChannelAccess;
 };
 export type VoiceUserDto = {
   id: string; username: string; nickname: string; identifyNum: string; avatar: string;
@@ -377,13 +356,7 @@ export const api = {
   upload: (id: string, name: string, bytes: Uint8Array, platform?: Platform) => {
     const headers: Record<string, string> = { "x-upload-id": id, "x-file-name": encodeURIComponent(name) };
     if (platform) headers["x-platform"] = platform;
-    if (platform === "oopz") {
-      const gen = oopzGeneration();
-      return rawInvoke<AssetDto>("upload", bytes, { headers }).catch((e) => {
-        if (errorKind(e) === "unauthorized") onOopzUnauthorized(errorText(e), gen);
-        throw e;
-      });
-    }
+    if (platform === "oopz") return invokeOopz<AssetDto>("upload", bytes, { headers });
     return invoke<AssetDto>("upload", bytes, { headers });
   },
   uploadCancel: (id: string) => invoke<void>("upload_cancel", { id }),
@@ -451,34 +424,6 @@ export const api = {
   effectPlayItem: (item: number) => invoke<void>("effect_play_item", { item }),
   setEffectVolume: (percent: number) => invoke<void>("set_effect_volume", { percent }),
   setEffectEnabled: (id: number, on: boolean) => invoke<void>("set_effect_enabled", { id, on }),
+  ...kookChannelApi,
+  ...oopzChannelApi,
 };
-
-export type ErrorKind = "not_sent" | "rejected" | "uncertain" | "local" | "unauthorized" | "rate_limited";
-const KINDS: ErrorKind[] = ["not_sent", "rejected", "uncertain", "local", "unauthorized", "rate_limited"];
-
-function appError(e: unknown): { kind: ErrorKind; message: string } | null {
-  let value = e;
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return null;
-    }
-  }
-  if (!value || typeof value !== "object") return null;
-  const { kind, message } = value as Raw;
-  return KINDS.includes(kind) && typeof message === "string" ? { kind, message } : null;
-}
-
-export function errorText(e: unknown): string {
-  const app = appError(e);
-  if (app) return app.message;
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  if (e && typeof e === "object" && typeof (e as Raw).message === "string") return (e as Raw).message;
-  return "未知错误";
-}
-
-export function errorKind(e: unknown): ErrorKind {
-  return appError(e)?.kind ?? "uncertain";
-}

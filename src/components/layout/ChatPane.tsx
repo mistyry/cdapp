@@ -5,15 +5,16 @@ import Image from "lucide-solid/icons/image";
 import Smile from "lucide-solid/icons/face-slightly-smiling";
 import Users from "lucide-solid/icons/users";
 import X from "lucide-solid/icons/x";
-import { accessState, canSend, cancelUpload, channelById, dmKey, dmOf, dmPlatform, guildById, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
+import { accessState, canSend, cancelUpload, channelById, channelCapsOf, dmKey, dmOf, dmPlatform, guildById, guildPlatform, loadDmHistory, loadDmOlder, discard, stageFiles, submit as submitAll, unstage, loadAccess, loadGuilds, loadOopzGuilds, sendBlock, SEND_BLOCK_TEXT, jumpLatest, loadHistory, loadNewer, loadOlder, retry, selectGuild, session, verify } from "../../stores/session";
 import { DM_VIEW, currentChatCode, currentKey, currentMsgKey, ui, setUi } from "../../stores/ui";
 import { anchorOf, openUserCard } from "../../stores/userCard";
 import MessageList from "../message/MessageList";
 import EmojiInput, { type EmojiInputApi } from "../message/EmojiInput";
 import EmojiPicker from "../message/EmojiPicker";
 import Kmd from "../message/Kmd";
-import { HomeIcon, KookHash, VoiceIcon } from "../common/icons";
+import { ArticleIcon, HomeIcon, KookHash, LockIcon, VoiceIcon } from "../common/icons";
 import { MessageSkeleton } from "../common/Skeleton";
+import { channelIcon } from "../../lib/channelIcon";
 import { sizeText } from "../../lib/content";
 
 export default function ChatPane() {
@@ -22,6 +23,10 @@ export default function ChatPane() {
     if (t.kind !== "channel") return undefined;
     const hit = channelById(t.channelId);
     return hit && hit.guildId === t.guildId ? hit.channel : undefined;
+  });
+  const headerIcon = createMemo(() => {
+    const ch = channel();
+    return ch ? channelIcon(ch, channelCapsOf(ch.id)) : null;
   });
   const currentGuild = createMemo(() => guildById(ui.view));
   const channelPlatformNow = () => {
@@ -258,7 +263,11 @@ export default function ChatPane() {
           <>
             <header class="room-header">
               <span class="hash">
-                {c().home ? <HomeIcon restricted={Boolean(c().secret)} /> : c().type === "voice" ? <VoiceIcon restricted={Boolean(c().secret)} /> : <KookHash restricted={Boolean(c().secret)} />}
+                {headerIcon()?.home ? <HomeIcon restricted={headerIcon()!.restricted} />
+                  : headerIcon()?.base === "article" ? <ArticleIcon restricted={headerIcon()!.restricted} />
+                  : headerIcon()?.lock ? <LockIcon restricted={headerIcon()!.restricted} />
+                  : headerIcon()?.base === "voice" ? <VoiceIcon restricted={headerIcon()!.restricted} />
+                  : <KookHash restricted={Boolean(headerIcon()?.restricted)} />}
               </span>
               <span class="title">{c().name}</span>
               <span class="topic" />

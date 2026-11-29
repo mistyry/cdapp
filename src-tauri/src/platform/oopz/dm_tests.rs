@@ -64,6 +64,14 @@ fn voice_channel(id: &str, users: Vec<VoiceUser>) -> Channel {
         home: false,
         temp: false,
         raw_kind: String::new(),
+        topic: String::new(),
+        slow_mode: 0,
+        slow_mode_reply: 0,
+        voice_quality: String::new(),
+        default_layout: 0,
+        sort_order: 0,
+        is_private: false,
+        oopz_access: None,
     }
 }
 

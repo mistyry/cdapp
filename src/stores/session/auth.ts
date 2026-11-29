@@ -313,6 +313,7 @@ function resetKook(phase: "login" | "boot" | "ready", notice: string | null = nu
   }
   forgetAccountCache();
   dropSubscription();
+  resetNav("kook");
   clearActivityStatus("kook");
   resetUserCard("kook");
 
@@ -373,6 +374,7 @@ function clearOopzData() {
   closeViewer();
   pauseActiveAudio();
   clearActivityStatus(session.me ? "oopz" : undefined);
+  resetNav("oopz");
   resetPlatformGateway("oopz");
   st.oopzAccount++;
   oopzEnteredAccount = -1;
