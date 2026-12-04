@@ -1,12 +1,13 @@
 use std::time::Duration;
 
-use super::super::bridge::{Frame, Vendor};
+use super::super::bridge::{BridgeError, Frame, Vendor};
 use super::frames::{GOP_LIMIT, Gate, Gop, pack};
 use super::pacing::{
-    AGORA_REJOIN_EVERY, KEY_CHECK_AFTER, KEY_FRAME_EVERY, OWN_KEY_FRAME_EVERY, Why,
-    check_key_later, key_interval, key_overdue, own_vendor, rearm, throttled,
+    AGORA_REJOIN_EVERY, KEY_CHECK_AFTER, KEY_FRAME_EVERY, OWN_KEY_FRAME_EVERY, RejoinOutcome, Why,
+    check_key_later, classify_rejoin, key_interval, key_overdue, own_vendor, rearm, throttled,
 };
 use super::{FrameSink, Frames, Request, WatchState};
+use crate::error::AppError;
 
 #[test]
 fn packs_frame_header() {
@@ -327,4 +328,45 @@ fn states_use_camel_case() {
     .unwrap();
     assert_eq!(v["kind"], "stats");
     assert_eq!(v["kbps"], 1);
+    let v = serde_json::to_value(WatchState::Viewers {
+        viewers: vec![super::super::signaling::ViewerInfo {
+            id: "u1".into(),
+            name: None,
+            avatar: None,
+        }],
+        limit: None,
+    })
+    .unwrap();
+    assert_eq!(v["kind"], "viewers");
+    assert_eq!(v["viewers"][0]["id"], "u1");
+    assert!(v["limit"].is_null());
+}
+
+#[test]
+fn classify_rejoin_matches_agora_watch_leave_outcomes() {
+    let agora = (false, Vendor::Agora);
+    assert_eq!(classify_rejoin(agora, &Ok(Ok(()))), RejoinOutcome::Started);
+    assert_eq!(
+        classify_rejoin(agora, &Ok(Err(BridgeError::Join(-2)))),
+        RejoinOutcome::Failed
+    );
+    assert_eq!(
+        classify_rejoin(agora, &Ok(Err(BridgeError::State))),
+        RejoinOutcome::None
+    );
+    assert_eq!(
+        classify_rejoin(agora, &Err(AppError::Cancelled)),
+        RejoinOutcome::None
+    );
+    for other in [
+        (false, Vendor::Volc),
+        (true, Vendor::Agora),
+        (true, Vendor::Volc),
+    ] {
+        assert_eq!(classify_rejoin(other, &Ok(Ok(()))), RejoinOutcome::None);
+        assert_eq!(
+            classify_rejoin(other, &Ok(Err(BridgeError::Join(-2)))),
+            RejoinOutcome::None
+        );
+    }
 }

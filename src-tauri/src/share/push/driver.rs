@@ -41,6 +41,7 @@ pub(super) struct Push {
     pub(super) source: (u32, u32),
     pub(super) kbps: u32,
     pub(super) vendor: Vendor,
+    pub(super) rtc_uid: String,
     pub(super) owner: Option<u64>,
     pub(super) started: bool,
 }
@@ -159,11 +160,18 @@ pub(super) async fn update(
     Ok(())
 }
 
+pub(super) fn keep_early_event(e: Event) -> Option<Event> {
+    match e {
+        Event::PeerJoined(_) | Event::PeerLeft(_) | Event::DataStream { .. } => Some(e),
+        _ => None,
+    }
+}
+
 pub(super) async fn begin(
     signaling: &dyn ShareSignaling,
     req: &Request,
     push: &mut Push,
-) -> AppResult<mpsc::UnboundedReceiver<Event>> {
+) -> AppResult<(mpsc::UnboundedReceiver<Event>, Vec<Event>)> {
     let got = signaling
         .start_live(&req.channel_id, &req.user_id, req.tier, req.vendor)
         .await?;
@@ -178,6 +186,7 @@ pub(super) async fn begin(
         }
     }
     push.vendor = vendor;
+    push.rtc_uid.clone_from(&rtc_uid);
     log::info!("推流厂商：{vendor:?}");
     push.kbps = fit::kbps(got.max_bitrate);
     push.size = fit::tier_box(req.tier.resolution);
@@ -208,6 +217,7 @@ pub(super) async fn begin(
 
     let mut joined = false;
     let mut frame = None;
+    let mut early = Vec::new();
     let deadline = tokio::time::sleep(READY_TIMEOUT);
     tokio::pin!(deadline);
     while !joined || frame.is_none() {
@@ -225,7 +235,11 @@ pub(super) async fn begin(
                 Some(Event::VideoState { state: VIDEO_FAILED, error }) => {
                     return Err(AppError::Other(format!("屏幕采集失败：{error}")));
                 }
-                Some(_) => {}
+                Some(ev) => {
+                    if let Some(kept) = keep_early_event(ev) {
+                        early.push(kept);
+                    }
+                }
                 None => return Err(AppError::Other("推流已结束".into())),
             }
         }
@@ -245,5 +259,5 @@ pub(super) async fn begin(
             }
         }));
     }
-    Ok(events)
+    Ok((events, early))
 }

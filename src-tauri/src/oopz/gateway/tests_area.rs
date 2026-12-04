@@ -218,8 +218,9 @@ fn oopz_cache_record_channels_cleans_stale_and_remove_channel_clears_entries() {
             make_ch("v1", ChannelKind::Voice),
             make_ch("v2", ChannelKind::Voice),
         ],
+        true,
     );
-    cache.record_channels("a2", &[make_ch("other", ChannelKind::Voice)]);
+    cache.record_channels("a2", &[make_ch("other", ChannelKind::Voice)], true);
     cache.set_voice_member("a1", "v1", "u1", true);
     cache.set_voice_member("a1", "v2", "u2", true);
     let _ = rx.try_recv();
@@ -231,6 +232,7 @@ fn oopz_cache_record_channels_cleans_stale_and_remove_channel_clears_entries() {
             make_ch("t1", ChannelKind::Text),
             make_ch("v2", ChannelKind::Voice),
         ],
+        true,
     );
     assert_eq!(cache.area_of_channel("v1"), None);
     assert!(!cache.is_voice_channel("v1"));

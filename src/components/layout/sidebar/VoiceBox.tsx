@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
 import AudioLines from "lucide-solid/icons/audio-lines";
 import AudioWaveform from "lucide-solid/icons/audio-waveform";
@@ -9,27 +9,56 @@ import Monitor from "lucide-solid/icons/monitor";
 import PhoneOff from "lucide-solid/icons/phone-off";
 import X from "lucide-solid/icons/x";
 import { dropSelfFromVoice, enterVoice, session } from "../../../stores/session";
-import { canGoLive, canRejoin, denoise, dismissVoice, disconnectVoice, inputMode, latencyLevel, mic, micFailed, output, pttHeld, setDenoise, toggleDeafen, toggleMic, voice, voiceActive, voicePlatform, voiceStatusText } from "../../../stores/voice";
+import { canGoLive, canRejoin, denoise, dismissVoice, disconnectVoice, inputMode, latencyLevel, mic, micFailed, output, pttHeld, setDenoise, toggleDeafen, toggleMic, voice, voiceActive, voicePlatform, voiceStatusText, type VoicePhase } from "../../../stores/voice";
 import { retryShareSdk, shareSdkReady, shareSdkState } from "../../../stores/sounds";
 import { share, sharing, stopShare } from "../../../stores/share";
 import { wheelAdjust } from "../../../lib/wheelStep";
 import { DenoiseMenu, DeviceMenu, ModeMenu, VolumePop, setVolumeOf, volumeOf as volumeOf_, type AudioKind } from "../AudioPanel";
 import { openSharePicker } from "../ScreenSharePicker";
 import { DenoiseOff, HeadphoneOffIcon, MicOffIcon } from "../../common/icons";
+import Collapse from "../../common/Collapse";
 
 const shareStatus = () => (share.phase === "live" && share.fps ? `${share.width}×${share.height} ${share.fps} 帧` : undefined);
 
-function LatencyBars() {
+type StatusSnapshot = {
+  phase: VoicePhase;
+  active: boolean;
+  channelId: string;
+  channelName: string;
+  label: { text: string; cls: string } | null;
+  rtt: number | null;
+  statusText: string;
+  canRejoin: boolean;
+};
+
+type ShareSnapshot = {
+  sharing: boolean;
+  canShare: boolean;
+  sdkPhase: "idle" | "loading" | "ready" | "failed";
+  sdkMessage: string | null;
+  live: boolean;
+  resolution: number;
+  frameRate: number;
+  status: string | undefined;
+};
+
+function LatencyBars(p: { phase?: VoicePhase; rtt?: number | null; statusText?: string }) {
+  const phase = () => p.phase ?? voice.phase;
+  const rtt = () => (p.rtt !== undefined ? p.rtt : voice.rtt);
   const level = () => {
-    const r = voice.rtt;
-    if (voice.phase === "connecting") return 3;
-    if (voice.phase !== "connected") return 0;
+    const ph = phase();
+    const r = rtt();
+    if (ph === "connecting") return 3;
+    if (ph !== "connected") return 0;
     if (r === null) return 3;
     return latencyLevel(r);
   };
-  const tip = () => (voice.phase === "connected" || voice.phase === "connecting" ? `${voice.phase === "connected" ? voice.rtt ?? 0 : 0} ms` : voiceStatusText());
+  const tip = () => {
+    const ph = phase();
+    return ph === "connected" || ph === "connecting" ? `${ph === "connected" ? rtt() ?? 0 : 0} ms` : (p.statusText ?? voiceStatusText());
+  };
   return (
-    <div class={`latency-bars l${level()} ${voice.phase}`} data-tip={tip()} role="img" aria-label={tip()}>
+    <div class={`latency-bars l${level()} ${phase()}`} data-tip={tip()} role="img" aria-label={tip()}>
       <For each={[1, 2, 3]}>{(i) => <span style={{ height: `${Math.round((i * 100) / 3)}%` }} classList={{ on: i <= level() }} />}</For>
     </div>
   );
@@ -80,42 +109,69 @@ export default function VoiceBox() {
   let dnBtn: HTMLButtonElement | undefined;
   let inBtn: HTMLButtonElement | undefined;
   let outBtn: HTMLButtonElement | undefined;
+  const showStatus = () => voice.phase !== "idle" && (voice.phase !== "disconnected" || canRejoin());
+  const statusSnap = createMemo<StatusSnapshot>((prev) => {
+    if (!showStatus() && prev) return prev;
+    return {
+      phase: voice.phase,
+      active: voiceActive(),
+      channelId: voice.channelId,
+      channelName: name(),
+      label: label(),
+      rtt: voice.rtt,
+      statusText: voiceStatusText(),
+      canRejoin: canRejoin(),
+    };
+  });
+  const shareSnap = createMemo<ShareSnapshot>((prev) => {
+    if (!voiceActive() && prev) return prev;
+    return {
+      sharing: sharing(),
+      canShare: canGoLive() && shareSdkReady(),
+      sdkPhase: shareSdkState.phase,
+      sdkMessage: shareSdkState.message,
+      live: share.phase === "live",
+      resolution: share.resolution,
+      frameRate: share.frameRate,
+      status: shareStatus(),
+    };
+  });
   return (
     <div class="voice-box">
-      <Show when={voice.phase !== "idle" && (voice.phase !== "disconnected" || canRejoin())}>
-        <div class={`voice-status ${voice.phase}`}>
-          <LatencyBars />
-          <Show when={label()} fallback={<div class="voice-channel">{name()}</div>}>
+      <Collapse class="voice-status-slot" open={showStatus()} duration={180} trackHeight>
+        <div class={`voice-status ${statusSnap().phase} ${statusSnap().active ? "with-share" : ""}`}>
+          <LatencyBars phase={statusSnap().phase} rtt={statusSnap().rtt} statusText={statusSnap().statusText} />
+          <Show when={statusSnap().label} fallback={<div class="voice-channel">{statusSnap().channelName}</div>}>
             {(t) => <div class={`voice-channel ${t().cls}`} role="status">{t().text}</div>}
           </Show>
-          <Show when={canRejoin()}>
-            <button class="rejoin-btn" onClick={() => canRejoin() && void enterVoice(voice.channelId)}>重新加入</button>
+          <Show when={statusSnap().canRejoin}>
+            <button class="rejoin-btn" onClick={() => canRejoin() && void enterVoice(statusSnap().channelId)}>重新加入</button>
           </Show>
-          <Show when={voiceActive()} fallback={<button class="icon-btn" data-tip="关闭" aria-label="关闭" onClick={dismissVoice}><X size={18} /></button>}>
+          <Show when={statusSnap().active} fallback={<button class="icon-btn" data-tip="关闭" aria-label="关闭" onClick={dismissVoice}><X size={18} /></button>}>
             <button class="icon-btn danger" data-tip="断开语音" aria-label="断开语音" onClick={() => { const c = voice.channelId; void disconnectVoice(); dropSelfFromVoice(c); }}><PhoneOff size={18} /></button>
           </Show>
         </div>
-      </Show>
-      <Show when={voiceActive()}>
+      </Collapse>
+      <Collapse class="voice-share-slot" open={voiceActive()} duration={180} trackHeight>
         <div class="voice-share">
-          <Show when={sharing()} fallback={<>
-            <button class="share-btn" disabled={!canGoLive() || !shareSdkReady()} onClick={openSharePicker}><Monitor size={18} />屏幕共享</button>
-            <Show when={shareSdkState.phase === "loading"}><div class="audio-note" role="status">正在准备共享组件</div></Show>
-            <Show when={shareSdkState.phase === "failed"}>
-              <div class="audio-note warn" role="status">{shareSdkState.message || "共享组件不可用"}</div>
-              <button class="link-btn" onClick={() => void retryShareSdk(voicePlatform())}>重试共享组件</button>
+          <Show when={shareSnap().sharing} fallback={<>
+            <button class="share-btn" disabled={!shareSnap().canShare} onClick={() => voiceActive() && openSharePicker()}><Monitor size={18} />屏幕共享</button>
+            <Show when={shareSnap().sdkPhase === "loading"}><div class="audio-note" role="status">正在准备共享组件</div></Show>
+            <Show when={shareSnap().sdkPhase === "failed"}>
+              <div class="audio-note warn" role="status">{shareSnap().sdkMessage || "共享组件不可用"}</div>
+              <button class="link-btn" onClick={() => voiceActive() && void retryShareSdk(voicePlatform())}>重试共享组件</button>
             </Show>
           </>}>
             <div class="share-live">
-              <button class="share-btn" disabled={share.phase !== "live"} onClick={openSharePicker}
-                aria-label="共享画质" aria-description={shareStatus()}>
-                <Monitor size={18} />{share.phase === "live" ? `${share.resolution}p ${share.frameRate} 帧` : "正在开启共享"}
+              <button class="share-btn" disabled={!shareSnap().live} onClick={() => voiceActive() && openSharePicker()}
+                aria-label="共享画质" aria-description={shareSnap().status}>
+                <Monitor size={18} />{shareSnap().live ? `${shareSnap().resolution}p ${shareSnap().frameRate} 帧` : "正在开启共享"}
               </button>
-              <button class="share-stop" data-tip="停止共享" aria-label="停止共享" onClick={() => void stopShare()}><X size={18} /></button>
+              <button class="share-stop" data-tip="停止共享" aria-label="停止共享" onClick={() => voiceActive() && void stopShare()}><X size={18} /></button>
             </div>
           </Show>
         </div>
-      </Show>
+      </Collapse>
       <div class="voice-ctrls">
         <button
           ref={modeBtn}

@@ -1,8 +1,8 @@
 /* @refresh reload */
 import { render } from "solid-js/web";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { initTheme } from "./stores/theme";
-import { hasBackdrop, platform } from "./lib/platform";
+import { initBackdrop, initTheme } from "./stores/theme";
+import { platform } from "./lib/platform";
 import "./styles/theme.css";
 import "./styles/layout.css";
 
@@ -16,14 +16,15 @@ for (const type of ["dragover", "drop"] as const) {
 }
 
 if (platform === "macos" || platform === "windows") document.documentElement.dataset.platform = platform;
-void hasBackdrop().then((ok) => {
-  if (ok) document.documentElement.dataset.backdrop = "";
-});
+if (pip) {
+  document.documentElement.dataset.pip = "";
+} else {
+  initBackdrop();
+}
 
 const root = document.getElementById("root") as HTMLElement;
 void initTheme().then(async () => {
   if (pip) {
-    document.documentElement.dataset.pip = "";
     const { default: PipView } = await import("./components/layout/PipView");
     render(() => <PipView />, root);
   } else {

@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import ArrowLeft from "lucide-solid/icons/arrow-left";
 import Fullscreen from "lucide-solid/icons/fullscreen";
 import Headphones from "lucide-solid/icons/headphones";
@@ -15,6 +15,7 @@ import { SHARE_VOLUME_MAX, mic, micFailed, output, shareVolumeOf, toggleDeafen, 
 import { HeadphoneOffIcon, MicOffIcon, SpeakerOffMark } from "../common/icons";
 import { IDLE_MS, idleTimer } from "../../lib/idle";
 import { HoverVolume, setVolumeOf, volumeOf } from "./AudioPanel";
+import ScreenViewers from "./ScreenViewers";
 
 export function SharePaused(p: { name: string }) {
   return (
@@ -28,9 +29,15 @@ export function SharePaused(p: { name: string }) {
 export default function ScreenView() {
   let canvas!: HTMLCanvasElement;
   let root!: HTMLDivElement;
+  let bar!: HTMLDivElement;
   onMount(() => attachCanvas(canvas));
   onCleanup(() => detachCanvas(canvas));
-  const [held, setHeld] = createSignal(false);
+  const [openVols, setOpenVols] = createSignal<Record<string, boolean>>({});
+  const setVol = (k: string) => (on: boolean) =>
+    setOpenVols((prev) => (Boolean(prev[k]) === on ? prev : { ...prev, [k]: on }));
+  const [viewersOpen, setViewersOpen] = createSignal(false);
+  const anyVolOpen = createMemo(() => Object.values(openVols()).some(Boolean));
+  const held = () => viewersOpen() || anyVolOpen();
   const [over, setOver] = createSignal(false);
   const [idle, setIdle] = createSignal(false);
   const name = () => {
@@ -45,9 +52,11 @@ export default function ScreenView() {
   onCleanup(() => timer.stop());
   createEffect(() => (expanded() ? timer.poke() : timer.stop()));
   const poke = () => expanded() && timer.poke();
+  createEffect(on(held, () => poke(), { defer: true }));
   const ctrlHover = { onPointerEnter: () => setOver(true), onPointerLeave: () => setOver(false) };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape" && expanded()) {
+      if (e.defaultPrevented || viewersOpen()) return;
       e.preventDefault();
       void setWatchMode("stage");
       return;
@@ -84,23 +93,23 @@ export default function ScreenView() {
           <ArrowLeft size={18} />
         </button>
       </Show>
-      <div class={`screen-bar screen-ctrls ${held() ? "held" : ""}`} {...ctrlHover}>
+      <div ref={bar} class={`screen-bar screen-ctrls ${held() ? "held" : ""}`} {...ctrlHover}>
         <Show when={expanded()}>
-          <HoverVolume label="麦克风音量" value={() => volumeOf("input")} set={(v) => setVolumeOf("input", v)} onOpen={setHeld}>
+          <HoverVolume label="麦克风音量" value={() => volumeOf("input")} set={(v) => setVolumeOf("input", v)} onOpen={setVol("input")}>
             <button class="screen-btn" aria-busy={mic.busy} aria-pressed={mic.muted} aria-label={mic.muted ? "取消静音" : "静音"} onClick={() => !mic.busy && void toggleMic()}>
               {mic.muted || micFailed() ? <MicOffIcon size={18} /> : <Mic size={18} />}
             </button>
           </HoverVolume>
-          <HoverVolume label="扬声器音量" value={() => volumeOf("output")} set={(v) => setVolumeOf("output", v)} onOpen={setHeld}>
+          <HoverVolume label="扬声器音量" value={() => volumeOf("output")} set={(v) => setVolumeOf("output", v)} onOpen={setVol("output")}>
             <button class="screen-btn" aria-busy={output.busy} aria-pressed={output.deafened} aria-label={output.deafened ? "打开耳机" : "关闭耳机"} onClick={() => !output.busy && void toggleDeafen()}>
               {output.deafened ? <HeadphoneOffIcon size={18} /> : <Headphones size={18} />}
             </button>
           </HoverVolume>
         </Show>
-        <span class="screen-name">{name()}</span>
+        <ScreenViewers bar={() => bar} onOpen={setViewersOpen} volOpen={anyVolOpen} />
         <span class="stage-gap" />
         <Show when={!watchingSelf()}>
-          <HoverVolume label="屏幕共享音量" max={SHARE_VOLUME_MAX} value={() => shareVolumeOf(watch.userId)} set={(v) => void setShareVolume(watch.userId, v)} onOpen={setHeld}>
+          <HoverVolume label="屏幕共享音量" max={SHARE_VOLUME_MAX} value={() => shareVolumeOf(watch.userId)} set={(v) => void setShareVolume(watch.userId, v)} onOpen={setVol("share")}>
             <button class="screen-btn" aria-pressed={muted()} aria-label={muted() ? "取消静音屏幕共享" : "静音屏幕共享"} onClick={() => void toggleShareMute(watch.userId)}>
               {muted() ? <SpeakerOffMark size={18} /> : <Volume2 size={18} />}
             </button>

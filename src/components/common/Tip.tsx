@@ -25,8 +25,14 @@ export function TipLayer() {
   let box: HTMLDivElement | undefined;
   let sticky = false;
   let byFocus = false;
+  let suppressFocus = false;
+  let frame = 0;
 
   const hide = () => {
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
     anchor = null;
     sticky = false;
     byFocus = false;
@@ -59,6 +65,8 @@ export function TipLayer() {
 
   const tipOf = (n: EventTarget | null) => (n instanceof Element ? n.closest<HTMLElement>("[data-tip]") : null);
   const over = (e: PointerEvent) => {
+    if (e.buttons !== 0) return;
+    suppressFocus = false;
     if (sticky) return;
     const el = tipOf(e.target);
     if (el) show(el);
@@ -70,6 +78,7 @@ export function TipLayer() {
     if (anchor && !(to instanceof Node && anchor.contains(to))) hide();
   };
   const focusIn = (e: FocusEvent) => {
+    if (suppressFocus) return;
     const f = e.target instanceof HTMLElement && e.target.dataset.focusTip ? e.target : null;
     if (f) return show(f, "focusTip");
     const el = tipOf(e.target);
@@ -78,11 +87,27 @@ export function TipLayer() {
       byFocus = true;
     }
   };
+  const pointerDown = (e: PointerEvent) => {
+    suppressFocus = e.button !== 0;
+    hide();
+  };
+  const pointerUp = (e: PointerEvent) => {
+    if (e.buttons === 0) suppressFocus = false;
+  };
+  const onBlur = () => {
+    suppressFocus = false;
+    hide();
+  };
+  const onKeyDown = () => {
+    suppressFocus = false;
+    hide();
+  };
   const pointerMove = (e: PointerEvent) => {
     if (byFocus && anchor && !(e.target instanceof Node && anchor.contains(e.target))) hide();
   };
-  let frame = 0;
   const move = (e: MouseEvent) => {
+    if (e.buttons !== 0) return;
+    suppressFocus = false;
     if (frame || !(e.target instanceof Element) || !e.target.querySelector("button:disabled[data-tip]")) return;
     const { clientX, clientY } = e;
     frame = requestAnimationFrame(() => {
@@ -101,27 +126,33 @@ export function TipLayer() {
 
   document.addEventListener("pointerover", over);
   document.addEventListener("pointermove", pointerMove, { passive: true });
-  window.addEventListener("blur", hide);
+  window.addEventListener("blur", onBlur);
   document.addEventListener("pointerout", out);
   document.addEventListener("focusin", focusIn);
   document.addEventListener("focusout", out);
   document.addEventListener("mousemove", move, { passive: true });
   document.addEventListener("scroll", scroll, true);
-  document.addEventListener("pointerdown", hide, true);
-  document.addEventListener("keydown", hide, true);
+  document.addEventListener("pointerdown", pointerDown, true);
+  document.addEventListener("pointerup", pointerUp, true);
+  document.addEventListener("pointercancel", pointerUp, true);
+  document.addEventListener("contextmenu", hide, true);
+  document.addEventListener("keydown", onKeyDown, true);
   onCleanup(() => {
     mo.disconnect();
     cancelAnimationFrame(frame);
     document.removeEventListener("pointerover", over);
     document.removeEventListener("pointermove", pointerMove);
-    window.removeEventListener("blur", hide);
+    window.removeEventListener("blur", onBlur);
     document.removeEventListener("pointerout", out);
     document.removeEventListener("focusin", focusIn);
     document.removeEventListener("focusout", out);
     document.removeEventListener("mousemove", move);
     document.removeEventListener("scroll", scroll, true);
-    document.removeEventListener("pointerdown", hide, true);
-    document.removeEventListener("keydown", hide, true);
+    document.removeEventListener("pointerdown", pointerDown, true);
+    document.removeEventListener("pointerup", pointerUp, true);
+    document.removeEventListener("pointercancel", pointerUp, true);
+    document.removeEventListener("contextmenu", hide, true);
+    document.removeEventListener("keydown", onKeyDown, true);
   });
   return (
     <Show when={tip()}>

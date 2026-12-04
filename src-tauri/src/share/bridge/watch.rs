@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -9,9 +9,10 @@ use cdapp_rtc_bridge::volc::ffi as volc_ffi;
 use super::Vendor;
 use super::types::{BridgeError, check, cstr};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchEvent {
     RoomState(i32),
+    PeersReset,
     Published,
     Unpublished(i32),
     TokenWillExpire,
@@ -28,6 +29,12 @@ pub enum WatchEvent {
     },
     Ended,
     Paused(bool),
+    PeerJoined(String),
+    PeerLeft(String),
+    DataStream {
+        uid: u32,
+        data: Vec<u8>,
+    },
 }
 
 pub(super) fn watch_event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<WatchEvent> {
@@ -49,6 +56,7 @@ pub(super) fn watch_event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<W
         },
         6 => WatchEvent::Ended,
         7 => WatchEvent::Paused(a != 0),
+        8 => WatchEvent::PeersReset,
         _ => return None,
     })
 }
@@ -68,10 +76,53 @@ pub struct WatchSink {
 }
 
 unsafe extern "C" fn on_watch_event(user: *mut c_void, kind: i32, a: i32, b: i32, c: i32, d: i32) {
+    if user.is_null() {
+        return;
+    }
     let sink = unsafe { &*user.cast::<WatchSink>() };
     if let Some(e) = watch_event(kind, a, b, c, d) {
         let _ = sink.events.send(e);
     }
+}
+
+unsafe extern "C" fn on_watch_peer(user: *mut c_void, joined: i32, uid: *const c_char) {
+    if user.is_null() || uid.is_null() {
+        return;
+    }
+    let s = unsafe { CStr::from_ptr(uid) }
+        .to_string_lossy()
+        .into_owned();
+    if s.is_empty() {
+        return;
+    }
+    let sink = unsafe { &*user.cast::<WatchSink>() };
+    let ev = if joined != 0 {
+        WatchEvent::PeerJoined(s)
+    } else {
+        WatchEvent::PeerLeft(s)
+    };
+    let _ = sink.events.send(ev);
+}
+
+unsafe extern "C" fn on_watch_data(
+    user: *mut c_void,
+    uid: u32,
+    _stream_id: i32,
+    data: *const u8,
+    len: i32,
+) {
+    if user.is_null() || data.is_null() || len <= 0 {
+        return;
+    }
+    let n = usize::try_from(len).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    let sink = unsafe { &*user.cast::<WatchSink>() };
+    let bytes = unsafe { std::slice::from_raw_parts(data, n) }.to_vec();
+    let _ = sink
+        .events
+        .send(WatchEvent::DataStream { uid, data: bytes });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -151,6 +202,7 @@ impl Watch {
                     &raw const raw,
                     on_watch_event,
                     on_watch_frame,
+                    Some(on_watch_peer),
                     sink.cast(),
                     &raw mut sdk,
                 ),
@@ -158,6 +210,8 @@ impl Watch {
                     &raw const raw,
                     on_watch_event,
                     on_watch_frame,
+                    Some(on_watch_peer),
+                    Some(on_watch_data),
                     sink.cast(),
                     &raw mut sdk,
                 ),
@@ -264,6 +318,20 @@ impl Watch {
                 Vendor::Agora => agora_ffi::agora_watch_volume(v, &raw mut sdk),
             }
         };
+        check(rc, sdk)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn send_data(&self, data: &[u8]) -> Result<(), BridgeError> {
+        if self.own || self.vendor != Vendor::Agora {
+            return Err(BridgeError::State);
+        }
+        let len = i32::try_from(data.len()).map_err(|_| BridgeError::DataStream(-2))?;
+        if len <= 0 {
+            return Err(BridgeError::DataStream(-2));
+        }
+        let mut sdk = 0i32;
+        let rc = unsafe { agora_ffi::agora_watch_send_data(data.as_ptr(), len, &raw mut sdk) };
         check(rc, sdk)
     }
 }

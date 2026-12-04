@@ -23,6 +23,7 @@
   display: flex; align-items: center; justify-content: center; color: var(--c-text);
   font-size: 20px; font-weight: 700; cursor: pointer;
 }
+:root[data-theme="dark"] .guild-btn { background: rgba(178, 196, 222, 0.14); box-shadow: inset 0 1px 0 rgba(220, 234, 252, 0.08); }
 .guild-item.static, .guild-item.static .guild-btn { cursor: default; }
 .guild-btn img { width: 100%; height: 100%; object-fit: cover; }
 .guild-icon { display: block; flex: none; overflow: hidden; }
@@ -42,10 +43,19 @@
   background: var(--c-brand); box-shadow: 0 0 0 3px var(--c-app-solid); pointer-events: none;
 }
 .guild-mark.screen { background: #323438; }
+:root[data-theme="dark"] .guild-mark.screen { background: #3b4454; }
 .guild-mark ~ .badge { bottom: auto; top: 6px; }
-.folder { position: relative; }
-.folder.open { margin: 0 12px 4px; border-radius: 16px; background: var(--folder-bg); }
-.folder.open .guild-item::before { left: -12px; }
+.folder {
+  position: relative;
+  margin: 0 12px;
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color 180ms var(--ease-panel), box-shadow 180ms var(--ease-panel), margin-bottom 180ms var(--ease-panel);
+}
+.folder.open { margin-bottom: 4px; background: var(--folder-bg); box-shadow: inset 0 0 0 1px var(--c-line); }
+.folder .guild-item::before { left: -12px; }
+.folder .guild-item .badge, .folder .guild-item .guild-mark { right: -2px; }
 .folder-btn {
   width: 48px; height: 48px; clip-path: var(--squircle); background: var(--folder-bg); cursor: pointer;
   display: grid; grid-template-columns: 18px 18px; grid-auto-rows: 18px; gap: 4px; place-content: center;
@@ -110,15 +120,15 @@ body.guild-dragging .tip { display: none; }
   display: flex; align-items: center; justify-content: center; font-weight: 600; }
 .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .avatar .status { position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px; border-radius: 50%;
-  background: #6cbf00; border: 3px solid var(--c-app-solid); }
+  background: #6cbf00; border: 3px solid var(--avatar-cutout, var(--c-panel)); }
 .avatar .status.mobile { right: -2px; bottom: -2px; width: 14px; height: 16px; border-radius: 4px;
   border: 0; background: var(--avatar-cutout, var(--c-panel)); color: #6cbf00; box-shadow: 0 0 0 1.5px var(--avatar-cutout, var(--c-panel));
   display: flex; align-items: center; justify-content: center; }
 
 .shell {
-  position: relative; flex: 1; min-width: 0; display: flex; gap: 4px; margin: 0 4px 4px 0; color: var(--c-text);
+  position: relative; flex: 1; min-width: 0; display: flex; gap: 6px; margin: 0 6px 6px 0; color: var(--c-text);
 }
-.sidebar, .chat, .members, .voice-stage { background: var(--c-panel); border-radius: 12px; overflow: clip; }
+.sidebar, .chat, .members, .voice-stage { background: var(--c-panel); border-radius: 12px; overflow: clip; box-shadow: var(--shadow-panel); }
 
 .sidebar { width: 290px; flex: none; display: flex; flex-direction: column; min-height: 0; }
 .sidebar-top { padding: 12px 24px 16px; margin-top: 11px; }
@@ -128,12 +138,13 @@ body.guild-dragging .tip { display: none; }
 .sidebar-line { height: 1px; margin: 0 16px 0 8px; background: var(--c-line); }
 .channel-list-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .channel-list-wrap[hidden] { display: none; }
-.channel-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 0 8px; contain: layout style; }
+.channel-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 8px 8px; contain: layout style; }
 
 .group { display: flex; align-items: center; padding: 6px 8px 6px 0; font-size: 12px; font-weight: 700; cursor: pointer; }
-.group .caret { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; transition: transform .15s; }
+.group .caret { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; transition: transform 180ms var(--ease-panel); }
 .group.collapsed .caret { transform: rotate(-90deg); }
 .group .name { padding-left: 2px; }
+.group-body.is-opening .channel, .group-body.is-closing .channel { content-visibility: visible; }
 
 .channel { margin: 0 0 4px 16px; padding: 0 8px; border-radius: 6px; cursor: pointer; color: var(--c-text); content-visibility: auto; contain-intrinsic-size: auto 36px; }
 .channel.has-preview { contain-intrinsic-size: auto 52px; }
@@ -169,8 +180,9 @@ body.guild-dragging .tip { display: none; }
 }
 .voice-member > button.live-watch:hover { background: var(--c-hover); }
 .voice-member > span.server-off { color: var(--c-danger-label); }
-.member-menu { position: fixed; z-index: 20; display: flex; flex-direction: column; width: 200px; padding: 4px; background: var(--c-float); border-radius: 10px; box-shadow: var(--shadow-menu); }
-.member-menu .audio-head { padding: 4px 8px 2px; }
+.member-menu { position: fixed; z-index: 20; display: flex; flex-direction: column; width: 200px; padding: 5px; background: var(--c-float); border-radius: 10px; box-shadow: var(--shadow-menu); animation: menu-in 0.12s ease-out; }
+@keyframes menu-in { from { opacity: 0; transform: scale(0.98); } }
+.member-menu .audio-head { padding: 5px 8px 4px; font-weight: 600; color: var(--c-text-2); }
 .member-menu .audio-item { min-height: 30px; padding: 0 8px; font-size: 13px; }
 .member-menu .menu-sep { height: 1px; margin: 4px 8px; background: var(--c-line); }
 .member-menu .audio-item.danger { color: var(--c-danger-label); }
@@ -197,7 +209,7 @@ body.guild-dragging .tip { display: none; }
 .voice-box button:disabled { opacity: .4; cursor: not-allowed; }
 .voice-box .icon-btn.danger { color: var(--c-danger-label); }
 .voice-status { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--c-line); }
-.voice-status:has(+ .voice-share) { border-bottom: 0; margin-bottom: 0; }
+.voice-status.with-share { border-bottom: 0; margin-bottom: 0; }
 .voice-share { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--c-line); }
 .share-btn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 32px; font-size: 14px; color: #fff; background: var(--c-brand); border-radius: 8px; }
 .share-btn:hover:not(:disabled) { box-shadow: inset 0 0 0 999px rgba(0, 0, 0, .08); }
@@ -217,3 +229,12 @@ body.guild-dragging .tip { display: none; }
 .latency-bars.disconnected > span { background: var(--c-poor); opacity: .5; }
 .link-btn { margin-left: 6px; padding: 0; font-size: 12px; color: var(--c-brand-text); text-decoration: underline; background: none; }
 .rejoin-btn { padding: 2px 8px; font-size: 12px; color: #fff; background: var(--c-good); border-radius: 6px; }
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .member-menu { background: var(--c-float-glass); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .member-menu { background: var(--c-float); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .folder, .group .caret, .member-menu { animation: none; transition: none; }
+}

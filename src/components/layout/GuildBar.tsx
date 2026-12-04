@@ -30,6 +30,7 @@ import type { Platform } from "../../lib/api";
 import type { DragSource, DropZone, UnifiedRailItem } from "../../lib/guildRail";
 import { GuildScreenMark, GuildVoiceMark } from "../common/icons";
 import Avatar from "../common/Avatar";
+import Collapse from "../common/Collapse";
 import GuildIcon from "../common/GuildIcon";
 import GuildFolderMenu, { type FolderMenuTarget } from "./guild/GuildFolderMenu";
 import GuildFolderModal from "./guild/GuildFolderModal";
@@ -283,7 +284,7 @@ export default function GuildBar() {
                         <Show when={!expanded()}><StatusMark mark={guildMark(f().guildIds)} /></Show>
                         <Show when={!expanded() && sum().mentions}><span class="badge">{count(sum().mentions)}</span></Show>
                       </div>
-                      <Show when={expanded()}>
+                      <Collapse class="folder-body" open={expanded()} duration={180} trackHeight>
                         <div role="group" aria-label={name()}>
                           <For each={f().guildIds}>
                             {(id) => {
@@ -308,7 +309,7 @@ export default function GuildBar() {
                             }}
                           </For>
                         </div>
-                      </Show>
+                      </Collapse>
                     </div>
                   );
                 }}

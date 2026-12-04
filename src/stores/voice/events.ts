@@ -1,3 +1,4 @@
+import { batch } from "solid-js";
 import { produce } from "solid-js/store";
 import { Effect, playEffect, playJoin } from "../effects";
 import { channelById } from "../session/state";
@@ -25,12 +26,17 @@ export function onVoiceEvent(p: VoicePayload) {
       );
       if (ev.phase !== "connected") pttUp();
       if (ev.phase === "disconnected") {
-        setMic(MIC_IDLE);
-        setOutput(OUT_IDLE);
-        clearSelfSpeaking();
-        if (ev.reason === "left") return void setVoice({ ...IDLE });
-        if (ev.reason === "password") vt.onPassword(p.channelId);
-        setVoice({ phase: "disconnected", reason: ev.reason ?? "lost", message: ev.message ?? null, peers: [], attempt: 0, retryAt: null, quality: null, rtt: null });
+        batch(() => {
+          setMic(MIC_IDLE);
+          setOutput(OUT_IDLE);
+          clearSelfSpeaking();
+          if (ev.reason === "left") {
+            setVoice({ ...IDLE });
+            return;
+          }
+          if (ev.reason === "password") vt.onPassword(p.channelId);
+          setVoice({ phase: "disconnected", reason: ev.reason ?? "lost", message: ev.message ?? null, peers: [], attempt: 0, retryAt: null, quality: null, rtt: null });
+        });
         return;
       }
       if (ev.phase === "reconnecting") {

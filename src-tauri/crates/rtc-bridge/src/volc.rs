@@ -1,7 +1,7 @@
 pub mod ffi {
     use std::ffi::{c_char, c_void};
 
-    use crate::{EventFn, FrameFn, RawLive, RawSource, RawWatch};
+    use crate::{EventFn, FrameFn, PeerFn, RawLive, RawSource, RawWatch};
 
     unsafe extern "C" {
         pub fn volc_start() -> i32;
@@ -24,6 +24,7 @@ pub mod ffi {
         pub fn volc_live_start(
             live: *const RawLive,
             cb: EventFn,
+            peer_cb: Option<PeerFn>,
             user: *mut c_void,
             sdk_rc: *mut i32,
         ) -> i32;
@@ -43,6 +44,7 @@ pub mod ffi {
             watch: *const RawWatch,
             cb: EventFn,
             frame: FrameFn,
+            peer_cb: Option<PeerFn>,
             user: *mut c_void,
             sdk_rc: *mut i32,
         ) -> i32;

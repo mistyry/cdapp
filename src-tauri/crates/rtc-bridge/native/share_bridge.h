@@ -1,5 +1,17 @@
 #pragma once
 
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*share_peer_fn)(void* user, int32_t joined, const char* uid);
+
+#ifdef __cplusplus
+}
+#endif
+
 enum {
     SHARE_OK = 0,
     SHARE_ERR_NOT_STARTED = -1,
@@ -37,6 +49,7 @@ enum {
     SHARE_WEV_VOLUME = 5,
     SHARE_WEV_ENDED = 6,
     SHARE_WEV_PAUSED = 7,
+    SHARE_WEV_PEERS_RESET = 8,
 };
 
 enum {

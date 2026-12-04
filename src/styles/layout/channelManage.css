@@ -148,3 +148,17 @@ body.channel-dragging .tip { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .group-add-btn, .loose-drop-zone, .cm-tri-btn { transition: none; }
 }
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .loose-drop-zone, .channel-drag-ghost {
+    background: var(--c-float-glass);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .loose-drop-zone, .channel-drag-ghost {
+    background: var(--c-float);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

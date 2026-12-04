@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, errorText, type WatchEvent } from "../lib/api";
+import { api, errorText, type ShareViewer, type WatchEvent } from "../lib/api";
 import { PIP_EVENT, type PipMessage } from "../lib/pip";
 import { ScreenDecoder } from "../lib/screenDecoder";
 import { liveOf } from "./session";
@@ -24,12 +24,14 @@ type State = {
   height: number;
   kbps: number;
   paused: boolean;
+  viewers: ShareViewer[];
+  viewerLimit: number;
   error: string | null;
 };
 
-const IDLE: State = { phase: "idle", generation: 0, userId: "", channelId: "", mode: "stage", width: 0, height: 0, kbps: 0, paused: false, error: null };
+const IDLE: State = { phase: "idle", generation: 0, userId: "", channelId: "", mode: "stage", width: 0, height: 0, kbps: 0, paused: false, viewers: [], viewerLimit: 0, error: null };
 
-export const [watch, setWatch] = createStore<State>({ ...IDLE });
+export const [watch, setWatch] = createStore<State>({ ...IDLE, viewers: [] });
 export const watching = () => watch.phase !== "idle";
 export const clearWatchError = () => setWatch("error", null);
 export const watchingSelf = () => watching() && watch.userId === voice.me?.id;
@@ -122,6 +124,12 @@ function onWatchEvent(p: Payload) {
     case "paused":
       setWatch("paused", s.paused);
       break;
+    case "viewers":
+      setWatch({
+        viewers: s.viewers,
+        viewerLimit: typeof s.limit === "number" && s.limit > 0 ? s.limit : 0,
+      });
+      break;
     case "ended":
       void leaveMode(watch.mode);
       reset(s.message || null);
@@ -143,7 +151,7 @@ function reset(error: string | null = null) {
   decoder?.close();
   decoder = null;
   early = [];
-  setWatch({ ...IDLE, error });
+  setWatch({ ...IDLE, viewers: [], error });
 }
 
 function newDecoder() {
@@ -193,7 +201,7 @@ export async function startWatch(channelId: string, userId: string) {
   const dec = newDecoder();
   decoder = dec;
   early = [];
-  setWatch({ ...IDLE, phase: "connecting", userId, channelId });
+  setWatch({ ...IDLE, viewers: [], phase: "connecting", userId, channelId });
   const ch = frameChannel(dec);
   try {
     const sent = shareVolumeOf(userId);

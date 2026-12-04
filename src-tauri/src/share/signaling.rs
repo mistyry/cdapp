@@ -58,6 +58,22 @@ pub struct WatchGrant {
     pub rtc_liver: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewerProtocol {
+    RtcPeers,
+    OopzDataStream,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerInfo {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait ShareSignaling: Send + Sync + 'static {
     /// # Errors
@@ -97,6 +113,31 @@ pub trait ShareSignaling: Send + Sync + 'static {
     ///
     /// 请求续期观看令牌失败时返回错误。
     async fn refresh_watch(&self, channel_id: &str, liver: &str) -> AppResult<RoomCredentials>;
+
+    fn viewer_protocol(&self) -> ViewerProtocol {
+        ViewerProtocol::RtcPeers
+    }
+
+    fn audience_limit(&self, _channel_id: &str, _user_id: &str) -> u32 {
+        0
+    }
+
+    fn cached_viewers(&self, ids: &[String]) -> (Vec<ViewerInfo>, bool) {
+        (
+            ids.iter()
+                .map(|id| ViewerInfo {
+                    id: id.clone(),
+                    name: None,
+                    avatar: None,
+                })
+                .collect(),
+            false,
+        )
+    }
+
+    async fn resolve_viewers(&self, ids: &[String]) -> Vec<ViewerInfo> {
+        self.cached_viewers(ids).0
+    }
 }
 
 #[cfg(test)]

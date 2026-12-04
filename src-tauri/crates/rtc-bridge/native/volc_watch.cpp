@@ -11,6 +11,7 @@ int g_watch_volume = 100;
 SRWLOCK g_wcb_lock = SRWLOCK_INIT;
 volc_event_fn g_wcb = nullptr;
 volc_frame_fn g_wframe = nullptr;
+share_peer_fn g_wpeer_cb = nullptr;
 void* g_wuser = nullptr;
 
 void wemit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0) {
@@ -19,10 +20,18 @@ void wemit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d 
     ReleaseSRWLockShared(&g_wcb_lock);
 }
 
-void set_wcb(volc_event_fn cb, volc_frame_fn frame, void* user) {
+void wemit_peer(int32_t joined, const char* uid) {
+    if (!uid || !*uid) return;
+    AcquireSRWLockShared(&g_wcb_lock);
+    if (g_wpeer_cb) g_wpeer_cb(g_wuser, joined, uid);
+    ReleaseSRWLockShared(&g_wcb_lock);
+}
+
+void set_wcb(volc_event_fn cb, volc_frame_fn frame, share_peer_fn peer_cb, void* user) {
     AcquireSRWLockExclusive(&g_wcb_lock);
     g_wcb = cb;
     g_wframe = frame;
+    g_wpeer_cb = peer_cb;
     g_wuser = user;
     ReleaseSRWLockExclusive(&g_wcb_lock);
 }
@@ -71,6 +80,8 @@ struct WatchRoomHandler : IRTCRoomEventHandler {
         wemit(SHARE_WEV_ROOM_STATE, state);
     }
     void onTokenWillExpire() override { wemit(SHARE_WEV_TOKEN_WILL_EXPIRE); }
+    void onUserJoined(const UserInfo& info, int) override { wemit_peer(1, info.uid); }
+    void onUserLeave(const char* uid, UserOfflineReason) override { wemit_peer(0, uid); }
     void onUserPublishScreen(const char* uid, MediaStreamType) override {
         if (uid && lstrcmpA(uid, g_liver) == 0) wemit(SHARE_WEV_PUBLISH, 1);
     }
@@ -128,7 +139,7 @@ void watch_teardown() {
         g_watch_room->destroy();
         g_watch_room = nullptr;
     }
-    set_wcb(nullptr, nullptr, nullptr);
+    set_wcb(nullptr, nullptr, nullptr, nullptr);
     g_watch_room_id[0] = 0;
     g_liver[0] = 0;
     release_engine();
@@ -136,8 +147,8 @@ void watch_teardown() {
 
 }
 
-extern "C" int32_t volc_watch_start(const volc_watch* w, volc_event_fn cb, volc_frame_fn frame, void* user,
-                                    int32_t* sdk_rc) {
+extern "C" int32_t volc_watch_start(const volc_watch* w, volc_event_fn cb, volc_frame_fn frame, share_peer_fn peer_cb,
+                                    void* user, int32_t* sdk_rc) {
     int32_t rc = SHARE_ERR_NOT_STARTED;
     int32_t raw = 0;
     auto f = [&] {
@@ -154,7 +165,7 @@ extern "C" int32_t volc_watch_start(const volc_watch* w, volc_event_fn cb, volc_
         lstrcpynA(g_watch_room_id, w->room, sizeof g_watch_room_id);
         lstrcpynA(g_liver, w->liver, sizeof g_liver);
         g_watch_volume = w->volume;
-        set_wcb(cb, frame, user);
+        set_wcb(cb, frame, peer_cb, user);
         volc_internal::g_watch_room = volc_internal::g_video->createRTCRoom(w->room);
         if (!volc_internal::g_watch_room) {
             volc_internal::watch_teardown();

@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api, errorText, type Platform, type ShareEvent, type ShareSource } from "../lib/api";
+import { api, errorText, type Platform, type ShareEvent, type ShareSource, type ShareViewer } from "../lib/api";
 import { readAccount, writeAccount } from "../lib/accountState";
 import { report } from "./session/state";
 import { voice, voicePlatform } from "./voice";
@@ -46,16 +46,18 @@ type State = {
   fps: number;
   updating: boolean;
   watchable: boolean;
+  viewers: ShareViewer[];
+  viewerLimit: number;
   error: string | null;
 };
 
 const IDLE: State = {
   phase: "idle", generation: 0, channelId: "", source: null,
   resolution: 1080, frameRate: 60, audio: false,
-  width: 0, height: 0, kbps: 0, fps: 0, updating: false, watchable: false, error: null,
+  width: 0, height: 0, kbps: 0, fps: 0, updating: false, watchable: false, viewers: [], viewerLimit: 0, error: null,
 };
 
-export const [share, setShare] = createStore<State>({ ...IDLE });
+export const [share, setShare] = createStore<State>({ ...IDLE, viewers: [] });
 export const sharing = () => share.phase !== "idle";
 export const clearShareError = () => setShare("error", null);
 
@@ -77,7 +79,7 @@ function ensureListener() {
   return listening;
 }
 
-function onShareEvent(p: Payload) {
+export function onShareEvent(p: Payload) {
   if (share.phase === "starting" && share.generation === 0) {
     early.push(p);
     return;
@@ -94,9 +96,15 @@ function onShareEvent(p: Payload) {
     case "stats":
       setShare({ kbps: e.kbps, fps: e.fps });
       break;
+    case "viewers":
+      setShare({
+        viewers: e.viewers,
+        viewerLimit: typeof e.limit === "number" && e.limit > 0 ? e.limit : 0,
+      });
+      break;
     case "ended":
       if (e.message) report(e.message);
-      setShare({ ...IDLE, resolution: share.resolution, frameRate: share.frameRate, error: e.message || null });
+      setShare({ ...IDLE, viewers: [], resolution: share.resolution, frameRate: share.frameRate, error: e.message || null });
       break;
   }
 }
@@ -111,7 +119,7 @@ export async function loadSources(): Promise<ShareSource[]> {
 export async function startShare(source: ShareSource, resolution: number, frameRate: number, audio: boolean) {
   if (sharing() || !voice.channelId) return;
   early = [];
-  setShare({ ...IDLE, phase: "starting", channelId: voice.channelId, source, resolution, frameRate, audio, error: null });
+  setShare({ ...IDLE, viewers: [], phase: "starting", channelId: voice.channelId, source, resolution, frameRate, audio, error: null });
   try {
     await ensureListener();
     const generation = await api.shareStart({
@@ -126,7 +134,7 @@ export async function startShare(source: ShareSource, resolution: number, frameR
     early = [];
     const msg = errorText(e);
     report(msg);
-    setShare({ ...IDLE, resolution, frameRate, error: msg });
+    setShare({ ...IDLE, viewers: [], resolution, frameRate, error: msg });
   }
 }
 
@@ -135,7 +143,7 @@ export async function stopShare() {
   try {
     await api.shareStop();
   } finally {
-    if (sharing()) setShare({ ...IDLE, resolution: share.resolution, frameRate: share.frameRate });
+    if (sharing()) setShare({ ...IDLE, viewers: [], resolution: share.resolution, frameRate: share.frameRate });
   }
 }
 

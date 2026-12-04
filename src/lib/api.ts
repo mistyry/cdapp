@@ -39,7 +39,7 @@ export type OopzProfile = { uid: string; pid: string; name: string; avatar: stri
 export type OopzRestore = { status: "none" } | { status: "ready"; me: OopzProfile } | { status: "expired"; message: string };
 
 export type ThemeMode = "light" | "dark" | "system";
-export type ThemeSnapshot = { mode: ThemeMode; revision: number };
+export type ThemeSnapshot = { mode: ThemeMode; revision: number; backdrop?: boolean };
 
 export type ActivityKind = "game" | "application" | "music" | "talk_room";
 export type MemberActivity = { kind: ActivityKind; name: string; detail?: string };
@@ -194,10 +194,12 @@ export type ShareSource = {
   kind: "screen" | "window"; id: string; pid: number; primary: boolean;
   width: number; height: number; name: string; application: string;
 };
+export type ShareViewer = { id: string; name?: string | null; avatar?: string | null };
 export type ShareEvent =
   | { kind: "live"; width: number; height: number; watchable: boolean }
   | { kind: "tier"; resolution: number; frameRate: number; width: number; height: number }
   | { kind: "stats"; kbps: number; fps: number; width: number; height: number }
+  | { kind: "viewers"; viewers: ShareViewer[]; limit?: number | null }
   | { kind: "ended"; message: string | null };
 export type ShareStart = {
   channelId: string; sourceKind: "screen" | "window"; sourceId: string; sourcePid: number;
@@ -208,6 +210,7 @@ export type WatchEvent =
   | { kind: "playing" }
   | { kind: "stats"; kbps: number; width: number; height: number; stalls: number }
   | { kind: "paused"; paused: boolean }
+  | { kind: "viewers"; viewers: ShareViewer[]; limit?: number | null }
   | { kind: "ended"; message: string | null };
 
 export type HotkeyEntry = { action: string; keys: string } & (

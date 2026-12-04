@@ -11,6 +11,7 @@ pub mod push;
 pub mod signaling;
 #[cfg(windows)]
 pub mod source;
+pub mod viewers;
 #[cfg(windows)]
 pub mod volc_sdk;
 #[cfg(windows)]

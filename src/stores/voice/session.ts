@@ -1,3 +1,4 @@
+import { batch } from "solid-js";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api, errorText, type Platform } from "../../lib/api";
 import { Effect, applyEffectPrefs, playEffect } from "../effects";
@@ -93,15 +94,17 @@ export async function joinVoice(channelId: string, password: string | null = nul
 export async function leaveVoice() {
   pttUp();
   const my = ++vt.seq;
-  setCanGoLive(false);
   vt.joining = false;
   vt.wanted = null;
   vt.wantedDeaf = null;
   vt.early = [];
   vt.selfJoinPending = false;
-  setVoice({ ...IDLE });
-  setMic(MIC_IDLE);
-  setOutput(OUT_IDLE);
+  batch(() => {
+    setCanGoLive(false);
+    setVoice({ ...IDLE });
+    setMic(MIC_IDLE);
+    setOutput(OUT_IDLE);
+  });
   await api.voiceLeave(my).catch(() => {});
 }
 
@@ -135,16 +138,18 @@ export function resetVoice() {
   void stopMicTest();
   pttUp();
   vt.seq++;
-  setCanGoLive(false);
-  setAgoraFallback(false);
   vt.joining = false;
   vt.wanted = null;
   vt.wantedDeaf = null;
   vt.early = [];
   vt.selfJoinPending = false;
-  setVoice({ ...IDLE });
-  setMic({ muted: false, ...MIC_IDLE });
-  setOutput({ deafened: false, ...OUT_IDLE, volumes: {}, shares: {}, shareBeforeMute: {}, denoised: {} });
+  batch(() => {
+    setCanGoLive(false);
+    setAgoraFallback(false);
+    setVoice({ ...IDLE });
+    setMic({ muted: false, ...MIC_IDLE });
+    setOutput({ deafened: false, ...OUT_IDLE, volumes: {}, shares: {}, shareBeforeMute: {}, denoised: {} });
+  });
   vt.volumeOwner = "";
   for (const k of Object.keys(vt.beforeMute)) delete vt.beforeMute[k];
   vt.micBeforeDeaf = null;

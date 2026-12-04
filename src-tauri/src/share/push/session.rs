@@ -32,14 +32,7 @@ impl Session {
         let done = tauri::async_runtime::spawn(async move {
             let mut push = Push::default();
             let r = run(
-                signaling.as_ref(),
-                &mut req,
-                stop_rx,
-                control_rx,
-                &sink,
-                voice,
-                rebuilt,
-                &mut push,
+                &signaling, &mut req, stop_rx, control_rx, &sink, voice, rebuilt, &mut push,
             )
             .await;
             stop_remote(signaling.as_ref(), &req, &mut push).await;

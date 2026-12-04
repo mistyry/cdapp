@@ -47,7 +47,14 @@ beforeEach(() => {
   getPreferences = async () => ({ mode: "light", revision });
   save = async (mode) => ({ mode, revision: ++revision });
   Object.defineProperty(globalThis, "document", { configurable: true, value: { documentElement: { dataset: {} } } });
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { matchMedia: () => ({ matches: nativeTheme === "dark" }) } });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      matchMedia: (query: string) => ({
+        matches: query === "(prefers-color-scheme: dark)" ? nativeTheme === "dark" : false,
+      }),
+    },
+  });
 });
 
 afterEach(() => {
@@ -224,4 +231,55 @@ test("保存失败重新通知控件恢复原来选项", async () => {
   expect(await child.exited).toBe(0);
   expect(error).toBe("");
   expect(JSON.parse(output)).toEqual({ mode: "light", dom: "light", painted: "light", runs: 2 });
+});
+
+test("原生透明材质状态随快照同步且在降低透明度或悬浮窗时自动回退", async () => {
+  const listeners = new Map<string, Set<() => void>>();
+  let reduced = false;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      matchMedia: (query: string) => ({
+        media: query,
+        get matches() {
+          if (query === "(prefers-color-scheme: dark)") return nativeTheme === "dark";
+          if (query === "(prefers-reduced-transparency: reduce)") return reduced;
+          return false;
+        },
+        addEventListener: (_type: string, fn: () => void) => {
+          let set = listeners.get(query);
+          if (!set) { set = new Set(); listeners.set(query, set); }
+          set.add(fn);
+        },
+        removeEventListener: (_type: string, fn: () => void) => { listeners.get(query)?.delete(fn); },
+      }),
+    },
+  });
+  getPreferences = async () => ({ mode: "dark", revision: 0, backdrop: true });
+  const theme = await load();
+  theme.initBackdrop();
+  await theme.initTheme();
+  expect(theme.backdropActive()).toBe(true);
+  expect("backdrop" in document.documentElement.dataset).toBe(true);
+
+  reduced = true;
+  for (const fn of listeners.get("(prefers-reduced-transparency: reduce)") ?? []) fn();
+  expect(theme.backdropActive()).toBe(false);
+  expect("backdrop" in document.documentElement.dataset).toBe(false);
+
+  reduced = false;
+  for (const fn of listeners.get("(prefers-reduced-transparency: reduce)") ?? []) fn();
+  expect(theme.backdropActive()).toBe(true);
+  expect("backdrop" in document.documentElement.dataset).toBe(true);
+
+  preferenceHandler({ payload: { mode: "dark", revision: 1, backdrop: false } });
+  await flush();
+  expect(theme.backdropActive()).toBe(false);
+  expect("backdrop" in document.documentElement.dataset).toBe(false);
+
+  document.documentElement.dataset.pip = "";
+  preferenceHandler({ payload: { mode: "dark", revision: 2, backdrop: true } });
+  await flush();
+  expect(theme.backdropActive()).toBe(false);
+  expect("backdrop" in document.documentElement.dataset).toBe(false);
 });

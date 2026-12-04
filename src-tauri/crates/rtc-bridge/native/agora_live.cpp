@@ -1,5 +1,6 @@
 #include "agora_internal.h"
 
+#include <cstdio>
 #include <cstring>
 
 using namespace agora;
@@ -18,8 +19,12 @@ track_id_t g_track = agora_internal::kInvalidTrack;
 ScreenCaptureParameters g_cap;
 
 volc_event_fn g_push_cb = nullptr;
+share_peer_fn g_push_peer_cb = nullptr;
+agora_voice_data_fn g_push_data_cb = nullptr;
 void* g_push_user = nullptr;
 bool g_audio = false;
+int g_push_stream_id = 0;
+bool g_push_stream_ready = false;
 
 SRWLOCK g_ocb_lock = SRWLOCK_INIT;
 bool g_own = false;
@@ -68,9 +73,28 @@ void pemit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d 
     ReleaseSRWLockShared(&agora_internal::g_cb_lock);
 }
 
-void set_push_cb(volc_event_fn cb, void* user) {
+void pemit_peer(int32_t joined, uid_t uid) {
+    char buf[16];
+    snprintf(buf, sizeof buf, "%u", static_cast<unsigned int>(uid));
+    AcquireSRWLockShared(&agora_internal::g_cb_lock);
+    if (g_push_peer_cb) g_push_peer_cb(g_push_user, joined, buf);
+    ReleaseSRWLockShared(&agora_internal::g_cb_lock);
+}
+
+void pemit_data(uid_t uid, int stream_id, const char* data, size_t len) {
+    if (!data || len == 0) return;
+    AcquireSRWLockShared(&agora_internal::g_cb_lock);
+    if (g_push_data_cb)
+        g_push_data_cb(g_push_user, static_cast<uint32_t>(uid), static_cast<int32_t>(stream_id),
+                       reinterpret_cast<const uint8_t*>(data), static_cast<int32_t>(len));
+    ReleaseSRWLockShared(&agora_internal::g_cb_lock);
+}
+
+void set_push_cb(volc_event_fn cb, share_peer_fn peer_cb, agora_voice_data_fn data_cb, void* user) {
     AcquireSRWLockExclusive(&agora_internal::g_cb_lock);
     g_push_cb = cb;
+    g_push_peer_cb = peer_cb;
+    g_push_data_cb = data_cb;
     g_push_user = user;
     g_audio = false;
     ReleaseSRWLockExclusive(&agora_internal::g_cb_lock);
@@ -110,6 +134,11 @@ struct PushHandler : IRtcEngineEventHandler {
     void onRejoinChannelSuccess(const char*, uid_t, int) override { pemit(SHARE_EV_ROOM_STATE, 0); }
     void onError(int err, const char*) override { pemit(SHARE_EV_ERROR, err); }
     void onTokenPrivilegeWillExpire(const char*) override { pemit(SHARE_EV_TOKEN_WILL_EXPIRE); }
+    void onUserJoined(uid_t uid, int) override { pemit_peer(1, uid); }
+    void onUserOffline(uid_t uid, USER_OFFLINE_REASON_TYPE) override { pemit_peer(0, uid); }
+    void onStreamMessage(uid_t uid, int streamId, const char* data, size_t length, uint64_t) override {
+        pemit_data(uid, streamId, data, length);
+    }
     void onLocalVideoStats(VIDEO_SOURCE_TYPE source, const LocalVideoStats& s) override {
         handle_local_video_stats(source, s);
     }
@@ -172,7 +201,7 @@ RtcConnection push_conn() { return RtcConnection(g_push_channel, g_push_uid); }
 
 void stop_push() {
     end_own();
-    set_push_cb(nullptr, nullptr);
+    set_push_cb(nullptr, nullptr, nullptr, nullptr);
     if (agora_internal::g_engine) {
         if (g_capturing) agora_internal::g_engine->stopScreenCapture();
         if (agora_internal::g_pushing) agora_internal::g_engine->leaveChannelEx(push_conn());
@@ -183,6 +212,8 @@ void stop_push() {
     g_paused = false;
     g_pause_dirty = false;
     g_track = agora_internal::kInvalidTrack;
+    g_push_stream_id = 0;
+    g_push_stream_ready = false;
     agora_internal::g_pushing = false;
     g_push_channel[0] = 0;
     g_push_uid = 0;
@@ -282,7 +313,8 @@ IRtcEngineEventHandler* init_handler() { return &g_init_handler; }
 
 }
 
-extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, void* user, int32_t* sdk_rc) {
+extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn peer_cb,
+                                    agora_voice_data_fn data_cb, void* user, int32_t* sdk_rc) {
     int32_t rc = SHARE_OK;
     int raw = 0;
     AcquireSRWLockExclusive(&agora_internal::g_lock);
@@ -295,13 +327,15 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
         rc = SHARE_ERR_SOURCE;
     } else {
         g_push_uid = uid;
+        g_push_stream_id = 0;
+        g_push_stream_ready = false;
         agora_internal::copy_str(g_push_token, sizeof g_push_token, live->token);
         agora_internal::copy_str(g_push_channel, sizeof g_push_channel, live->room);
         rc = agora_internal::ensure_engine(live->app_id, &raw);
         if (rc != SHARE_OK) {
             stop_push();
         } else {
-            set_push_cb(cb, user);
+            set_push_cb(cb, peer_cb, data_cb, user);
             if (live->audio && agora_internal::g_media) {
                 AudioTrackConfig tc;
                 tc.enableLocalPlayback = false;
@@ -320,6 +354,11 @@ extern "C" int32_t agora_live_start(const volc_live* live, volc_event_fn cb, voi
                 rc = SHARE_ERR_JOIN;
             } else {
                 agora_internal::g_pushing = true;
+                int sid = 0;
+                if (agora_internal::g_engine->createDataStreamEx(&sid, true, true, push_conn()) == 0) {
+                    g_push_stream_id = sid;
+                    g_push_stream_ready = true;
+                }
                 g_cap = ScreenCaptureParameters();
                 g_cap.dimensions = VideoDimensions(live->width, live->height);
                 g_cap.frameRate = live->frame_rate;
@@ -487,6 +526,52 @@ extern "C" void agora_own_stop(void) {
         set_ocb(nullptr, nullptr, nullptr);
     }
     ReleaseSRWLockExclusive(&agora_internal::g_lock);
+}
+
+extern "C" int32_t agora_live_send_data(const uint8_t* data, int32_t len, int32_t* sdk_rc) {
+    int32_t rc = SHARE_ERR_STATE;
+    int raw = 0;
+    if (!data || len <= 0) {
+        if (sdk_rc) *sdk_rc = raw;
+        return rc;
+    }
+    bool need_create = false;
+    AcquireSRWLockShared(&agora_internal::g_lock);
+    if (agora_internal::g_engine && agora_internal::g_pushing) {
+        if (g_push_stream_ready) {
+            const RtcConnection conn = push_conn();
+            raw = agora_internal::g_engine->sendStreamMessageEx(
+                g_push_stream_id, reinterpret_cast<const char*>(data), static_cast<size_t>(len), conn);
+            rc = raw == 0 ? SHARE_OK : SHARE_ERR_DATA_STREAM;
+        } else {
+            need_create = true;
+        }
+    }
+    ReleaseSRWLockShared(&agora_internal::g_lock);
+    if (need_create) {
+        AcquireSRWLockExclusive(&agora_internal::g_lock);
+        if (agora_internal::g_engine && agora_internal::g_pushing) {
+            const RtcConnection conn = push_conn();
+            if (!g_push_stream_ready) {
+                int sid = 0;
+                raw = agora_internal::g_engine->createDataStreamEx(&sid, true, true, conn);
+                if (raw == 0) {
+                    g_push_stream_id = sid;
+                    g_push_stream_ready = true;
+                } else {
+                    rc = SHARE_ERR_DATA_STREAM;
+                }
+            }
+            if (g_push_stream_ready) {
+                raw = agora_internal::g_engine->sendStreamMessageEx(
+                    g_push_stream_id, reinterpret_cast<const char*>(data), static_cast<size_t>(len), conn);
+                rc = raw == 0 ? SHARE_OK : SHARE_ERR_DATA_STREAM;
+            }
+        }
+        ReleaseSRWLockExclusive(&agora_internal::g_lock);
+    }
+    if (sdk_rc) *sdk_rc = raw;
+    return rc;
 }
 
 extern "C" int32_t agora_push_audio(const int16_t* pcm, int32_t frames, int32_t* sdk_rc) {

@@ -34,6 +34,11 @@ fn maps_events() {
 #[test]
 fn maps_watch_events() {
     assert_eq!(watch_event(1, 0, 0, 0, 0), Some(WatchEvent::RoomState(0)));
+    assert_eq!(watch_event(1, 0, 1, 0, 0), Some(WatchEvent::RoomState(0)));
+    assert_eq!(
+        watch_event(1, -1000, 1, 0, 0),
+        Some(WatchEvent::RoomState(-1000))
+    );
     assert_eq!(watch_event(2, 1, 0, 0, 0), Some(WatchEvent::Published));
     assert_eq!(watch_event(2, 0, 3, 0, 0), Some(WatchEvent::Unpublished(3)));
     assert_eq!(
@@ -52,6 +57,7 @@ fn maps_watch_events() {
     assert_eq!(watch_event(6, 0, 0, 0, 0), Some(WatchEvent::Ended));
     assert_eq!(watch_event(7, 1, 0, 0, 0), Some(WatchEvent::Paused(true)));
     assert_eq!(watch_event(7, 0, 0, 0, 0), Some(WatchEvent::Paused(false)));
+    assert_eq!(watch_event(8, 0, 0, 0, 0), Some(WatchEvent::PeersReset));
     assert_eq!(watch_event(9, 0, 0, 0, 0), None);
     assert_eq!(check(ERR_SUBSCRIBE, -2), Err(BridgeError::Subscribe(-2)));
 }

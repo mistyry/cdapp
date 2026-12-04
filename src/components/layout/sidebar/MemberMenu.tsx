@@ -26,10 +26,11 @@ function ModSection(p: { peer: VoicePeer; onDone: () => void; toggleItem: Toggle
   const placeSub = (el: HTMLDivElement) => {
     const host = subHost.getBoundingClientRect();
     const menu = subHost.closest(".member-menu")!.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
     const right = menu.right + 4;
-    const x = right + r.width <= innerWidth - 8 ? right : Math.max(8, menu.left - 4 - r.width);
-    const y = Math.max(8, Math.min(host.top - 6, innerHeight - r.height - 8));
+    const x = right + w <= innerWidth - 8 ? right : Math.max(8, menu.left - 4 - w);
+    const y = Math.max(8, Math.min(host.top - 6, innerHeight - h - 8));
     el.style.left = `${x}px`;
     el.style.top = `${y}px`;
     el.style.visibility = "visible";
@@ -116,8 +117,7 @@ export default function MemberMenu(p: { peer: VoicePeer; self: boolean; name: st
   let root!: HTMLDivElement;
   const [pos, setPos] = createSignal({ x: p.x, y: p.y });
   onMount(() => {
-    const r = root.getBoundingClientRect();
-    setPos({ x: Math.max(8, Math.min(p.x, innerWidth - r.width - 8)), y: Math.max(8, Math.min(p.y, innerHeight - r.height - 8)) });
+    setPos({ x: Math.max(8, Math.min(p.x, innerWidth - root.offsetWidth - 8)), y: Math.max(8, Math.min(p.y, innerHeight - root.offsetHeight - 8)) });
     root.querySelector<HTMLElement>("button, [role=slider]")?.focus();
   });
   const onDown = (e: PointerEvent) => {

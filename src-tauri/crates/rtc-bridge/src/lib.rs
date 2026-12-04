@@ -50,7 +50,8 @@ mod ffi_types {
 
     pub type EventFn = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32, i32);
     pub type FrameFn = unsafe extern "C" fn(*mut c_void, *const u8, i32, i32, i32, i32, i32, i64);
+    pub type PeerFn = unsafe extern "C" fn(*mut c_void, i32, *const c_char);
 }
 
 #[cfg(windows)]
-pub use ffi_types::{EventFn, FrameFn, NAME_LEN, RawLive, RawSource, RawWatch};
+pub use ffi_types::{EventFn, FrameFn, NAME_LEN, PeerFn, RawLive, RawSource, RawWatch};

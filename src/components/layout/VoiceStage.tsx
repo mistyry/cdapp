@@ -1,6 +1,5 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
-import ChevronDown from "lucide-solid/icons/chevron-down";
 import ChevronUp from "lucide-solid/icons/chevron-up";
 import Headphones from "lucide-solid/icons/headphones";
 import LogOut from "lucide-solid/icons/log-out";
@@ -17,6 +16,7 @@ import { attachCanvas, clearWatchError, detachCanvas, selfWatchable, startWatch,
 import ScreenView from "./ScreenView";
 import { disconnectVoice, isSpeaking, mic, micFailed, output, setPeerVolume, toggleDeafen, toggleMic, togglePeerMute, voice, voiceActive, volumeOf as peerVolume, type VoicePeer } from "../../stores/voice";
 import { HeadphoneOffIcon, MicOffIcon, SpeakerOffMark, VoiceIcon } from "../common/icons";
+import Collapse from "../common/Collapse";
 import { DeviceMenu, HoverVolume, setVolumeOf, volumeOf, type AudioKind } from "./AudioPanel";
 
 export const stageShown = () => voiceActive() && voice.phase !== "connecting" && voice.me !== null;
@@ -33,15 +33,29 @@ function KeptScreen() {
   return <canvas ref={canvas} class="screen-canvas stage-kept" aria-hidden="true" />;
 }
 
-function Card(p: { peer: VoicePeer }) {
-  const self = () => p.peer.id === voice.me?.id;
+type StageSnapshot = {
+  channelId: string;
+  meId: string | null;
+  title: string;
+  limit: number;
+  peers: VoicePeer[];
+  liveIds: string[];
+  liveCount: number;
+  readable: boolean;
+  watchingStage: boolean;
+  micFailed: boolean;
+  selfWatchable: boolean;
+};
+
+function Card(p: { peer: VoicePeer; ctx: StageSnapshot; exiting: boolean }) {
+  const self = () => p.peer.id === p.ctx.meId;
   const name = () => p.peer.name || "未知用户";
-  const live = () => (self() ? share.phase === "live" : Boolean(liveOf(voice.channelId, p.peer.id)));
-  const micOff = () => p.peer.serverMute || (self() ? mic.muted || micFailed() : p.peer.micOff);
+  const live = () => p.ctx.liveIds.includes(p.peer.id);
+  const micOff = () => p.peer.serverMute || (self() ? mic.muted || p.ctx.micFailed : p.peer.micOff);
   const headsetOff = () => Boolean(p.peer.serverDeafen) || (self() ? output.deafened : p.peer.headsetOff);
-  const speaking = () => isSpeaking(p.peer.id) && !p.peer.serverMute && !(self() ? mic.muted : p.peer.micOff);
+  const speaking = () => !p.exiting && isSpeaking(p.peer.id) && !p.peer.serverMute && !(self() ? mic.muted : p.peer.micOff);
   const peerMuted = () => peerVolume(p.peer.id) === 0;
-  const watched = () => watching() && watch.userId === p.peer.id && watch.channelId === voice.channelId;
+  const watched = () => !p.exiting && watching() && watch.userId === p.peer.id && watch.channelId === p.ctx.channelId;
   const watchLabel = () => (watched() && watch.mode === "pip" ? "关闭悬浮窗" : watched() && watch.mode === "kept" ? "返回观看" : "观看屏幕共享");
   const [menu, setMenu] = createSignal<{ kind: AudioKind; x: number; y: number } | null>(null);
   const openMenu = (kind: AudioKind) => (e: MouseEvent) => {
@@ -57,14 +71,14 @@ function Card(p: { peer: VoicePeer }) {
         <Show when={p.peer.avatar} fallback={<span class="stage-initial">{name().slice(0, 1)}</span>}>
           {(src) => <img src={src()} alt="" draggable={false} referrerPolicy="no-referrer" />}
         </Show>
-        <Show when={live() && watched() && watch.mode === "kept"}>
+        <Show when={!p.exiting && live() && watched() && watch.mode === "kept"}>
           <KeptScreen />
         </Show>
         <Show when={live()}>
           <span class="stage-live">LIVE</span>
           <span class="stage-sharing">正在屏幕共享</span>
-          <Show when={self() ? selfWatchable() : true}>
-            <button class="stage-watch" onClick={() => void startWatch(voice.channelId, p.peer.id)}>
+          <Show when={self() ? p.ctx.selfWatchable : true}>
+            <button class="stage-watch" onClick={() => !p.exiting && void startWatch(p.ctx.channelId, p.peer.id)}>
               {watched() && (watch.mode === "pip" || watch.mode === "kept") ? <Undo2 size={18} /> : <MonitorPlay size={18} />}{watchLabel()}
             </button>
           </Show>
@@ -119,38 +133,63 @@ export default function VoiceStage() {
       clearWatchError();
     }
   });
-  const peers = () => (voice.me ? [voice.me, ...voice.peers] : voice.peers);
-  const ch = () => channelOf(voice.channelId);
+  const watchingStage = () => stageShown() && watching() && watch.mode === "stage";
+  const snap = createMemo<StageSnapshot>((prev) => {
+    if (!stageShown() && prev) return prev;
+    const cid = voice.channelId;
+    const list = voice.me ? [voice.me, ...voice.peers] : [...voice.peers];
+    const ch = channelOf(cid);
+    const liveIds = list
+      .filter((peer) => (peer.id === voice.me?.id ? share.phase === "live" && share.channelId === cid : Boolean(liveOf(cid, peer.id))))
+      .map((peer) => peer.id);
+    return {
+      channelId: cid,
+      meId: voice.me?.id ?? null,
+      title: ch?.name ?? "语音频道",
+      limit: ch?.limit ?? 0,
+      peers: list,
+      liveIds,
+      liveCount: liveIds.length,
+      readable: readable(cid),
+      watchingStage: watchingStage(),
+      micFailed: micFailed(),
+      selfWatchable: selfWatchable(),
+    };
+  });
+  const snapWatchingStage = createMemo(() => snap().watchingStage);
   const collapsed = () => ui.stageCollapsed;
-  const liveCount = () => (share.phase === "live" && share.channelId === voice.channelId ? 1 : 0) + voice.peers.filter((p) => liveOf(voice.channelId, p.id)).length;
   return (
-    <section class={`voice-stage ${watching() && watch.mode === "stage" ? "watching" : ""} ${collapsed() ? "collapsed" : ""}`} aria-label="语音频道">
-      <div class="stage-head">
-        <span class="stage-icon"><VoiceIcon /></span>
-        <span class="stage-title">{ch()?.name ?? "语音频道"}</span>
-        <span class="stage-count">{peers().length}{ch()?.limit ? ` / ${ch()!.limit}` : ""}</span>
-        <Show when={liveCount() > 0}>
-          <span class="stage-live-mark" data-tip={`${liveCount()}人正在屏幕共享`} aria-label={`${liveCount()}人正在屏幕共享`} role="img"><ScreenShare size={16} /></span>
-        </Show>
-        <span class="stage-gap" />
-        <Show when={readable(voice.channelId)}>
-          <button class="icon-btn" data-tip="频道文字" aria-label="频道文字" onClick={() => void selectChannel(voice.channelId)}>
-            <MessageSquare size={18} />
+    <section class={`voice-stage ${snapWatchingStage() ? "watching" : ""} ${collapsed() ? "collapsed" : ""}`} aria-label="语音频道">
+      <div class="voice-stage-pad">
+        <div class="stage-head">
+          <span class="stage-icon"><VoiceIcon /></span>
+          <span class="stage-title">{snap().title}</span>
+          <span class="stage-count">{snap().peers.length}{snap().limit ? ` / ${snap().limit}` : ""}</span>
+          <Show when={snap().liveCount > 0}>
+            <span class="stage-live-mark" data-tip={`${snap().liveCount}人正在屏幕共享`} aria-label={`${snap().liveCount}人正在屏幕共享`} role="img"><ScreenShare size={16} /></span>
+          </Show>
+          <span class="stage-gap" />
+          <Show when={snap().readable}>
+            <button class="icon-btn" data-tip="频道文字" aria-label="频道文字" onClick={() => void selectChannel(snap().channelId)}>
+              <MessageSquare size={18} />
+            </button>
+          </Show>
+          <button class="icon-btn stage-fold" aria-expanded={!collapsed()} data-tip={collapsed() ? "展开" : "折叠"} aria-label={collapsed() ? "展开" : "折叠"} onClick={() => setStageCollapsed(!collapsed())}>
+            <ChevronUp size={18} />
           </button>
-        </Show>
-        <button class="icon-btn stage-fold" aria-expanded={!collapsed()} data-tip={collapsed() ? "展开" : "折叠"} aria-label={collapsed() ? "展开" : "折叠"} onClick={() => setStageCollapsed(!collapsed())}>
-          {collapsed() ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
-        </button>
+        </div>
+        <Collapse class="stage-body" innerClass="stage-body-inner" open={!collapsed()} resizeKey={snapWatchingStage()}>
+          <Show when={snapWatchingStage()} fallback={
+            <div class="stage-grid">
+              <For each={snap().peers}>{(peer) => <Card peer={peer} ctx={snap()} exiting={!stageShown()} />}</For>
+            </div>
+          }>
+            <Show when={watchingStage()} fallback={<div class="screen-view" aria-hidden="true" />}>
+              <ScreenView />
+            </Show>
+          </Show>
+        </Collapse>
       </div>
-      <Show when={!collapsed()}>
-        <Show when={watching() && watch.mode === "stage"} fallback={
-          <div class="stage-grid">
-            <For each={peers()}>{(peer) => <Card peer={peer} />}</For>
-          </div>
-        }>
-          <ScreenView />
-        </Show>
-      </Show>
     </section>
   );
 }

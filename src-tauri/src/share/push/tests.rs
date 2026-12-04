@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::super::bridge::Vendor;
-use super::driver::{Push, RoomAction, release, room_action};
+use super::super::bridge::{Event, Vendor};
+use super::super::signaling::ViewerInfo;
+use super::driver::{Push, RoomAction, keep_early_event, release, room_action};
 use super::recovery::{
     LIVE_VENDOR_TEST_LOCK, MAX_RESUMES, REBUILD_GRACE, Resumes, Voice, clear_live_vendor,
     set_live_vendor, until_voice_ends,
@@ -30,6 +31,60 @@ fn events_use_camel_case_fields() {
     .unwrap();
     assert_eq!(v["kind"], "live");
     assert_eq!(v["watchable"], true);
+    let v = serde_json::to_value(ShareEvent::Viewers {
+        viewers: vec![
+            ViewerInfo {
+                id: "u1".into(),
+                name: Some("甲".into()),
+                avatar: None,
+            },
+            ViewerInfo {
+                id: "u2".into(),
+                name: None,
+                avatar: Some("https://a.test/2.png".into()),
+            },
+        ],
+        limit: Some(20),
+    })
+    .unwrap();
+    assert_eq!(v["kind"], "viewers");
+    assert_eq!(v["limit"], 20);
+    assert_eq!(v["viewers"][0]["id"], "u1");
+    assert_eq!(v["viewers"][0]["name"], "甲");
+    assert!(v["viewers"][0].get("avatar").is_none());
+    assert_eq!(v["viewers"][1]["avatar"], "https://a.test/2.png");
+}
+
+#[test]
+fn keeps_early_peer_and_datastream_events_during_begin() {
+    assert_eq!(
+        keep_early_event(Event::PeerJoined("42".into())),
+        Some(Event::PeerJoined("42".into()))
+    );
+    assert_eq!(
+        keep_early_event(Event::PeerLeft("42".into())),
+        Some(Event::PeerLeft("42".into()))
+    );
+    assert_eq!(
+        keep_early_event(Event::DataStream {
+            uid: 7,
+            data: vec![1, 2, 3]
+        }),
+        Some(Event::DataStream {
+            uid: 7,
+            data: vec![1, 2, 3]
+        })
+    );
+    assert_eq!(
+        keep_early_event(Event::Stats {
+            kbps: 100,
+            fps: 30,
+            width: 1280,
+            height: 720
+        }),
+        None
+    );
+    assert_eq!(keep_early_event(Event::TokenWillExpire), None);
 }
 
 fn fused(f: impl std::future::Future<Output = ()> + Send + 'static) -> Voice {
@@ -217,4 +272,112 @@ fn classifies_room_codes() {
     for code in [-1004, -1006, -1009, -1011, -1084, -10003] {
         assert_eq!(room_action(code), RoomAction::End, "{code}");
     }
+}
+
+struct DelayedViewerSignaling {
+    gate: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl super::super::signaling::ShareSignaling for DelayedViewerSignaling {
+    async fn start_live(
+        &self,
+        _: &str,
+        _: &str,
+        _: super::super::signaling::Tier,
+        _: Vendor,
+    ) -> AppResult<super::super::signaling::LiveGrant> {
+        Err(AppError::Other("unused".into()))
+    }
+
+    async fn update_live(
+        &self,
+        _: &str,
+        _: &str,
+        _: super::super::signaling::Tier,
+    ) -> AppResult<u64> {
+        Err(AppError::Other("unused".into()))
+    }
+
+    async fn refresh_live(
+        &self,
+        _: &str,
+        _: Vendor,
+    ) -> AppResult<super::super::signaling::RoomCredentials> {
+        Err(AppError::Other("unused".into()))
+    }
+
+    async fn start_watch(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> AppResult<super::super::signaling::WatchGrant> {
+        Err(AppError::Other("unused".into()))
+    }
+
+    async fn refresh_watch(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> AppResult<super::super::signaling::RoomCredentials> {
+        Err(AppError::Other("unused".into()))
+    }
+
+    fn cached_viewers(&self, ids: &[String]) -> (Vec<ViewerInfo>, bool) {
+        let snap = ids
+            .iter()
+            .map(|id| ViewerInfo {
+                id: id.clone(),
+                name: None,
+                avatar: None,
+            })
+            .collect();
+        (snap, !ids.is_empty())
+    }
+
+    async fn resolve_viewers(&self, ids: &[String]) -> Vec<ViewerInfo> {
+        if ids.iter().any(|id| id == "slow") {
+            self.gate.notified().await;
+        }
+        ids.iter()
+            .map(|id| ViewerInfo {
+                id: format!("uid-{id}"),
+                name: Some(format!("用户-{id}")),
+                avatar: None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn viewer_resolver_emits_cached_immediately_and_drops_stale_seq() {
+    let sig_raw = std::sync::Arc::new(DelayedViewerSignaling {
+        gate: tokio::sync::Notify::new(),
+    });
+    let sig: std::sync::Arc<dyn super::super::signaling::ShareSignaling> = sig_raw.clone();
+    let mut resolver = super::super::viewers::ViewerResolver::default();
+
+    let snap1 = resolver.emit(&sig, &["slow".into()], Some(3));
+    assert_eq!(snap1.len(), 1);
+    assert_eq!(snap1[0].id, "slow");
+    assert_eq!(snap1[0].name, None);
+
+    let snap2 = resolver.emit(&sig, &["fast".into()], Some(5));
+    assert_eq!(snap2.len(), 1);
+    assert_eq!(snap2[0].id, "fast");
+
+    let (list, limit) = tokio::time::timeout(Duration::from_secs(1), resolver.next())
+        .await
+        .unwrap();
+    assert_eq!(limit, Some(5));
+    assert_eq!(list[0].id, "uid-fast");
+    assert_eq!(list[0].name.as_deref(), Some("用户-fast"));
+
+    sig_raw.gate.notify_waiters();
+    tokio::task::yield_now().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), resolver.next())
+            .await
+            .is_err()
+    );
 }

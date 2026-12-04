@@ -60,7 +60,7 @@ int32_t volc_preview_open(void);
 
 void volc_preview_close(void);
 
-int32_t volc_live_start(const volc_live* live, volc_event_fn cb, void* user, int32_t* sdk_rc);
+int32_t volc_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn peer_cb, void* user, int32_t* sdk_rc);
 
 int32_t volc_publish(int32_t* sdk_rc);
 
@@ -83,7 +83,8 @@ typedef struct {
     int32_t volume;
 } volc_watch;
 
-int32_t volc_watch_start(const volc_watch* watch, volc_event_fn cb, volc_frame_fn frame, void* user, int32_t* sdk_rc);
+int32_t volc_watch_start(const volc_watch* watch, volc_event_fn cb, volc_frame_fn frame, share_peer_fn peer_cb,
+                         void* user, int32_t* sdk_rc);
 
 int32_t volc_watch_subscribe(int32_t* sdk_rc);
 

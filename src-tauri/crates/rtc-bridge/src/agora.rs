@@ -1,7 +1,7 @@
 pub mod ffi {
     use std::ffi::{c_char, c_void};
 
-    use crate::{EventFn, FrameFn, RawLive, RawWatch};
+    use crate::{EventFn, FrameFn, PeerFn, RawLive, RawWatch};
 
     #[repr(C)]
     pub struct RawVoice {
@@ -41,16 +41,21 @@ pub mod ffi {
             watch: *const RawWatch,
             cb: EventFn,
             frame: FrameFn,
+            peer_cb: Option<PeerFn>,
+            data_cb: Option<VoiceDataFn>,
             user: *mut c_void,
             sdk_rc: *mut i32,
         ) -> i32;
         pub fn agora_watch_rejoin(sdk_rc: *mut i32) -> i32;
         pub fn agora_watch_token(token: *const c_char, sdk_rc: *mut i32) -> i32;
         pub fn agora_watch_volume(volume: i32, sdk_rc: *mut i32) -> i32;
+        pub fn agora_watch_send_data(data: *const u8, len: i32, sdk_rc: *mut i32) -> i32;
         pub fn agora_watch_stop();
         pub fn agora_live_start(
             live: *const RawLive,
             cb: EventFn,
+            peer_cb: Option<PeerFn>,
+            data_cb: Option<VoiceDataFn>,
             user: *mut c_void,
             sdk_rc: *mut i32,
         ) -> i32;
@@ -64,6 +69,7 @@ pub mod ffi {
         ) -> i32;
         pub fn agora_token(token: *const c_char, sdk_rc: *mut i32) -> i32;
         pub fn agora_pause(paused: i32, sdk_rc: *mut i32) -> i32;
+        pub fn agora_live_send_data(data: *const u8, len: i32, sdk_rc: *mut i32) -> i32;
         pub fn agora_live_stop();
         pub fn agora_push_audio(pcm: *const i16, frames: i32, sdk_rc: *mut i32) -> i32;
         pub fn agora_own_start(

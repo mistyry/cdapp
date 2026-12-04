@@ -1,55 +1,14 @@
-import { beforeEach, expect, jest, mock, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import {
+  flush,
+  installWatchMocks,
+  resetWatchMockState,
+  watchMockState as m,
+} from "./helpers/watchFixture";
 
-type Call = { cmd: string; args: any };
-const calls: Call[] = [];
-let stored: Record<string, unknown> = {};
-let pipFails = false;
-let holdStart: ((g: number) => void) | null = null;
-let watchStartError: unknown = null;
-let stopGate: Promise<void> | null = null;
-let fullscreenGate: Promise<void> | null = null;
-let pipCloseGate: Promise<void> | null = null;
-const pushes: ArrayBuffer[] = [];
-const attached: (HTMLCanvasElement | null)[] = [];
-const handlers = new Map<string, (e: { payload: unknown }) => void>();
-mock.module("@tauri-apps/api/core", () => ({
-  invoke: (cmd: string, args: any) => {
-    calls.push({ cmd, args });
-    if (cmd === "account_state") return Promise.resolve(stored);
-    if (cmd === "watch_start") {
-      if (watchStartError !== null) {
-        const err = watchStartError;
-        watchStartError = null;
-        return Promise.reject(err);
-      }
-      return holdStart ? new Promise((r) => (holdStart = r)) : Promise.resolve(7);
-    }
-    if (cmd === "watch_stop" && stopGate) return stopGate.then(() => null);
-    if (cmd === "watch_pip_close" && pipCloseGate) return pipCloseGate.then(() => null);
-    if (cmd === "watch_pip_open" && pipFails) return Promise.reject(new Error("pip"));
-    return Promise.resolve(null);
-  },
-  Channel: class { onmessage: ((b: unknown) => void) | null = null; },
-}));
-mock.module("@tauri-apps/api/event", () => ({
-  listen: async (name: string, cb: (e: { payload: unknown }) => void) => {
-    handlers.set(name, cb);
-    return () => {};
-  },
-  emit: async () => {},
-}));
-mock.module("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ setFullscreen: async () => { if (fullscreenGate) await fullscreenGate; } }),
-}));
-mock.module("../../lib/screenDecoder", () => ({
-  ScreenDecoder: class {
-    attach(c: HTMLCanvasElement | null) { attached.push(c); }
-    push(b: ArrayBuffer) { pushes.push(b); }
-    close() {}
-  },
-}));
+installWatchMocks();
 
-mock.module("../session", () => ({ liveOf: () => ({}) }));
+const { calls, pushes, attached, handlers } = m;
 
 const { loadPeerVolumes, resetVoice, setVoice, storeShareVolume } = await import("../voice");
 const { setOopzUnauthorizedHandler, setUnauthorizedHandler } = await import("../../lib/api");
@@ -57,18 +16,12 @@ const { forgetAccountCache } = await import("../../lib/accountState");
 const { setShareVolume, startWatch, setWatchMode, sourceGone, stopWatch, refreshWatch, refreshBusy, PIP_READY_TIMEOUT, watch, watchingSelf, selfWatchable, attachCanvas, detachCanvas, watchFromList } = await import("../watch");
 const { setUi, ui, loadStageCollapsed, setStageCollapsed, resetUi } = await import("../ui");
 const { setShare, loadShareAudio, setShareAudio, shareAudio, resetShareAudio } = await import("../share");
-const flush = () => new Promise((r) => setTimeout(r, 0));
+
+beforeAll(() => installWatchMocks());
 
 beforeEach(async () => {
   await stopWatch();
-  calls.length = 0;
-  stored = {};
-  pipFails = false;
-  holdStart = null;
-  watchStartError = null;
-  stopGate = null;
-  fullscreenGate = null;
-  pipCloseGate = null;
+  resetWatchMockState();
   forgetAccountCache();
   resetVoice();
   setVoice({ channelId: "c1", phase: "connected" });
@@ -134,7 +87,7 @@ test("观看自己与观看他人之间切换会先停止上一路", async () =>
 });
 
 test("开始观看时把该分享者保存的音量传给后端", async () => {
-  stored = { shareVolumes: { u8: 30 } };
+  m.stored = { shareVolumes: { u8: 30 } };
   await loadPeerVolumes("me");
   await startWatch("c1", "u8");
   const start = calls.find((c) => c.cmd === "watch_start")!;
@@ -148,12 +101,12 @@ test("开始观看时把该分享者保存的音量传给后端", async () => {
 });
 
 test("开始观看返回前调整的音量在拿到观看编号后补发", async () => {
-  holdStart = () => {};
+  m.holdStart = () => {};
   const started = startWatch("c1", "u8");
   await flush();
   await setShareVolume("u8", 40);
   expect(calls.some((c) => c.cmd === "watch_volume")).toBe(false);
-  holdStart(7);
+  m.holdStart(7);
   await started;
   const v = calls.find((c) => c.cmd === "watch_volume")!;
   expect(v.args).toEqual({ generation: 7, percent: 40 });
@@ -161,7 +114,7 @@ test("开始观看返回前调整的音量在拿到观看编号后补发", async
 
 test("外部悬浮窗打开失败时回到原方式", async () => {
   await startWatch("c1", "u8");
-  pipFails = true;
+  m.pipFails = true;
   await setWatchMode("pip");
   expect(watch.mode).toBe("stage");
 });
@@ -358,13 +311,13 @@ test("保持观看时对方结束共享会回到空闲", async () => {
 });
 
 test("拿到观看编号前不能进入保持或悬浮窗", async () => {
-  holdStart = () => {};
+  m.holdStart = () => {};
   const started = startWatch("c1", "u8");
   await flush();
   await setWatchMode("kept");
   await setWatchMode("pip");
   expect(watch.mode).toBe("stage");
-  holdStart(7);
+  m.holdStart(7);
   await started;
 });
 
@@ -388,14 +341,14 @@ test("连接中与刷新进行中不能再次刷新", async () => {
   expect(refreshBusy()).toBe(true);
   handlers.get("watch://event")!({ payload: { generation: 7, state: { kind: "playing" } } });
   expect(refreshBusy()).toBe(false);
-  holdStart = () => {};
+  m.holdStart = () => {};
   const first = refreshWatch();
   await flush();
   expect(refreshBusy()).toBe(true);
   calls.length = 0;
   await refreshWatch();
   expect(watchCmds()).toEqual([]);
-  holdStart(8);
+  m.holdStart(8);
   await first;
   handlers.get("watch://event")!({ payload: { generation: 8, state: { kind: "playing" } } });
   expect(refreshBusy()).toBe(false);
@@ -404,7 +357,7 @@ test("连接中与刷新进行中不能再次刷新", async () => {
 test("停止与开始观看按调用顺序到达后端", async () => {
   await startWatch("c1", "u8");
   let release!: () => void;
-  stopGate = new Promise<void>((r) => (release = r));
+  m.stopGate = new Promise<void>((r) => (release = r));
   calls.length = 0;
   const stopping = stopWatch();
   const starting = startWatch("c1", "u9");
@@ -421,7 +374,7 @@ test("退出全屏进行中立即返回观看时不发送后端命令", async ()
   await startWatch("c1", "u8");
   await setWatchMode("screen");
   let release!: () => void;
-  fullscreenGate = new Promise<void>((r) => (release = r));
+  m.fullscreenGate = new Promise<void>((r) => (release = r));
   calls.length = 0;
   const keeping = setWatchMode("kept");
   const back = startWatch("c1", "u8");
@@ -437,7 +390,7 @@ test("关闭悬浮窗进行中立即切到保持时命令按顺序到达后端",
   await startWatch("c1", "u8");
   await setWatchMode("pip");
   let release!: () => void;
-  pipCloseGate = new Promise<void>((r) => (release = r));
+  m.pipCloseGate = new Promise<void>((r) => (release = r));
   calls.length = 0;
   const back = setWatchMode("stage");
   const keeping = setWatchMode("kept");
@@ -512,7 +465,7 @@ test("悬浮窗就绪后不再超时", async () => {
 });
 
 test("共享声音开关按账号保存并在登录时读回", async () => {
-  stored = { shareAudio: { screen: true, window: "x" } };
+  m.stored = { shareAudio: { screen: true, window: "x" } };
   await loadShareAudio("me");
   expect({ ...shareAudio }).toEqual({ screen: true, window: false });
   calls.length = 0;
@@ -526,7 +479,7 @@ test("共享声音开关按账号保存并在登录时读回", async () => {
 
 test("stage 折叠状态按账号保存、登出复位、损坏值默认展开", async () => {
   forgetAccountCache();
-  stored = { stageCollapsed: true };
+  m.stored = { stageCollapsed: true };
   await loadStageCollapsed("me");
   expect(ui.stageCollapsed).toBe(true);
   calls.length = 0;
@@ -542,7 +495,7 @@ test("stage 折叠状态按账号保存、登出复位、损坏值默认展开",
   await flush();
   expect(calls.some((c) => c.cmd === "set_account_state")).toBe(false);
   forgetAccountCache();
-  stored = { stageCollapsed: "yes" };
+  m.stored = { stageCollapsed: "yes" };
   setUi("stageCollapsed", true);
   await loadStageCollapsed("me2");
   expect(ui.stageCollapsed).toBe(false);
@@ -564,7 +517,7 @@ test("OOPZ 语音频道 startWatch 透传平台并把 401 路由到 OOPZ 处理�
   setOopzUnauthorizedHandler((m) => oopzHits.push(m), () => 2);
 
   setVoice({ channelId: "ov1", platform: "oopz", phase: "connected" });
-  watchStartError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 观看 401" });
+  m.watchStartError = JSON.stringify({ kind: "unauthorized", message: "OOPZ 观看 401" });
   await startWatch("ov1", "ou2");
 
   expect(calls.find((c) => c.cmd === "watch_start")?.args.platform).toBe("oopz");

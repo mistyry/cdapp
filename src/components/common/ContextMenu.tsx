@@ -21,10 +21,9 @@ export default function ContextMenu(p: {
 
   const place = (x: number, y: number) => {
     if (!root) return;
-    const r = root.getBoundingClientRect();
     setPos({
-      x: Math.max(8, Math.min(x, innerWidth - r.width - 8)),
-      y: Math.max(8, Math.min(y, innerHeight - r.height - 8)),
+      x: Math.max(8, Math.min(x, innerWidth - root.offsetWidth - 8)),
+      y: Math.max(8, Math.min(y, innerHeight - root.offsetHeight - 8)),
     });
   };
 

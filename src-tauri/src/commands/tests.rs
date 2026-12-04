@@ -183,6 +183,7 @@ fn resolve_platform_routes_single_and_dual_accounts_by_context() {
                 is_private: false,
                 oopz_access: None,
             }],
+            true,
         );
         g.oopz_cache.remember_message(
             "m1",

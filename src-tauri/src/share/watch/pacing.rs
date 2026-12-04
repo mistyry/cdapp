@@ -12,16 +12,25 @@ pub(super) const AGORA_REJOIN_EVERY: Duration = Duration::from_secs(10);
 pub(super) const KEY_CHECK_AFTER: Duration = Duration::from_secs(2);
 pub(super) const REFRESH_EVERY: Duration = Duration::from_secs(12 * 3600);
 
-pub(super) async fn call<T: Send + 'static>(
+async fn call_bridge<T: Send + 'static>(
     held: &mut Option<Watch>,
     f: impl FnOnce(&Watch) -> Result<T, BridgeError> + Send + 'static,
-) -> AppResult<T> {
+) -> AppResult<Result<T, BridgeError>> {
     let w = held
         .take()
         .ok_or_else(|| AppError::Other("观看已结束".into()))?;
     let (r, w) = super::super::start::native(move || Ok((f(&w), w))).await?;
     *held = Some(w);
-    r.map_err(|e| AppError::Other(e.to_string()))
+    Ok(r)
+}
+
+pub(super) async fn call<T: Send + 'static>(
+    held: &mut Option<Watch>,
+    f: impl FnOnce(&Watch) -> Result<T, BridgeError> + Send + 'static,
+) -> AppResult<T> {
+    call_bridge(held, f)
+        .await?
+        .map_err(|e| AppError::Other(e.to_string()))
 }
 
 pub(super) fn own_vendor(live: Option<Vendor>) -> AppResult<Vendor> {
@@ -70,16 +79,51 @@ pub(super) fn throttled(
     last.map(|t| t + every).filter(|due| *due > now)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RejoinOutcome {
+    #[default]
+    None,
+    Started,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct KeyFrameResult {
+    pub(super) retry_at: Option<tokio::time::Instant>,
+    pub(super) rejoin: RejoinOutcome,
+}
+
+pub(super) fn classify_rejoin(
+    target: (bool, Vendor),
+    res: &AppResult<Result<(), BridgeError>>,
+) -> RejoinOutcome {
+    if target != (false, Vendor::Agora) {
+        return RejoinOutcome::None;
+    }
+    match res {
+        Ok(Ok(())) => RejoinOutcome::Started,
+        Ok(Err(BridgeError::Join(_))) => RejoinOutcome::Failed,
+        Ok(Err(_)) | Err(_) => RejoinOutcome::None,
+    }
+}
+
 pub(super) async fn request_key(
     held: &mut Option<Watch>,
     last: &mut Option<tokio::time::Instant>,
     why: Why,
-) -> Option<tokio::time::Instant> {
-    let target = held.as_ref().map(|w| (w.is_own(), w.vendor()))?;
+) -> KeyFrameResult {
+    let Some(target) = held.as_ref().map(|w| (w.is_own(), w.vendor())) else {
+        return KeyFrameResult::default();
+    };
     let now = tokio::time::Instant::now();
-    let every = key_interval(target, why)?;
+    let Some(every) = key_interval(target, why) else {
+        return KeyFrameResult::default();
+    };
     if let Some(due) = throttled(*last, now, every) {
-        return Some(due);
+        return KeyFrameResult {
+            retry_at: Some(due),
+            rejoin: RejoinOutcome::None,
+        };
     }
     *last = Some(now);
     match target {
@@ -87,10 +131,16 @@ pub(super) async fn request_key(
         (true, Vendor::Volc) => log::info!("自看画面需要关键帧（{why:?}），推流端重建编码"),
         _ => {}
     }
-    if let Err(e) = call(held, Watch::key_frame).await {
-        log::debug!("请求关键帧失败：{e}");
+    let res = call_bridge(held, Watch::key_frame).await;
+    match &res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::debug!("请求关键帧失败：{e}"),
+        Err(e) => log::debug!("请求关键帧失败：{e}"),
     }
-    None
+    KeyFrameResult {
+        retry_at: None,
+        rejoin: classify_rejoin(target, &res),
+    }
 }
 
 pub(super) fn key_interval((own, vendor): (bool, Vendor), why: Why) -> Option<Duration> {

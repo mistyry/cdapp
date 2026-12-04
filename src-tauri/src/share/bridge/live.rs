@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -9,7 +9,7 @@ use cdapp_rtc_bridge::volc::ffi as volc_ffi;
 use super::Vendor;
 use super::types::{BridgeError, SourceKind, check, cstr, int};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     RoomState(i32),
     FirstFrame {
@@ -34,6 +34,12 @@ pub enum Event {
     },
     SourceGone,
     Paused(bool),
+    PeerJoined(String),
+    PeerLeft(String),
+    DataStream {
+        uid: u32,
+        data: Vec<u8>,
+    },
 }
 
 pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> {
@@ -64,10 +70,51 @@ pub(super) fn event(kind: i32, a: i32, b: i32, c: i32, d: i32) -> Option<Event> 
 }
 
 unsafe extern "C" fn on_event(user: *mut c_void, kind: i32, a: i32, b: i32, c: i32, d: i32) {
+    if user.is_null() {
+        return;
+    }
     let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
     if let Some(e) = event(kind, a, b, c, d) {
         let _ = tx.send(e);
     }
+}
+
+unsafe extern "C" fn on_peer(user: *mut c_void, joined: i32, uid: *const c_char) {
+    if user.is_null() || uid.is_null() {
+        return;
+    }
+    let s = unsafe { CStr::from_ptr(uid) }
+        .to_string_lossy()
+        .into_owned();
+    if s.is_empty() {
+        return;
+    }
+    let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
+    let ev = if joined != 0 {
+        Event::PeerJoined(s)
+    } else {
+        Event::PeerLeft(s)
+    };
+    let _ = tx.send(ev);
+}
+
+unsafe extern "C" fn on_data(
+    user: *mut c_void,
+    uid: u32,
+    _stream_id: i32,
+    data: *const u8,
+    len: i32,
+) {
+    if user.is_null() || data.is_null() || len <= 0 {
+        return;
+    }
+    let n = usize::try_from(len).unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    let tx = unsafe { &*user.cast::<UnboundedSender<Event>>() };
+    let bytes = unsafe { std::slice::from_raw_parts(data, n) }.to_vec();
+    let _ = tx.send(Event::DataStream { uid, data: bytes });
 }
 
 pub struct LiveParams<'a> {
@@ -117,12 +164,18 @@ impl Live {
         let mut sdk = 0i32;
         let rc = unsafe {
             match vendor {
-                Vendor::Volc => {
-                    volc_ffi::volc_live_start(&raw const raw, on_event, sender.cast(), &raw mut sdk)
-                }
+                Vendor::Volc => volc_ffi::volc_live_start(
+                    &raw const raw,
+                    on_event,
+                    Some(on_peer),
+                    sender.cast(),
+                    &raw mut sdk,
+                ),
                 Vendor::Agora => agora_ffi::agora_live_start(
                     &raw const raw,
                     on_event,
+                    Some(on_peer),
+                    Some(on_data),
                     sender.cast(),
                     &raw mut sdk,
                 ),
@@ -200,6 +253,20 @@ impl Live {
                 Vendor::Agora => agora_ffi::agora_pause(p, &raw mut sdk),
             }
         };
+        check(rc, sdk)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn send_data(&self, data: &[u8]) -> Result<(), BridgeError> {
+        if self.vendor != Vendor::Agora {
+            return Err(BridgeError::State);
+        }
+        let len = i32::try_from(data.len()).map_err(|_| BridgeError::DataStream(-2))?;
+        if len <= 0 {
+            return Err(BridgeError::DataStream(-2));
+        }
+        let mut sdk = 0i32;
+        let rc = unsafe { agora_ffi::agora_live_send_data(data.as_ptr(), len, &raw mut sdk) };
         check(rc, sdk)
     }
 }

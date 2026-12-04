@@ -147,8 +147,21 @@ export function HoverVolume(p: { label: string; value: () => number; set: (v: nu
   createEffect(() => p.onOpen?.(at() !== null));
   onCleanup(() => p.onOpen?.(false));
   let wrap!: HTMLDivElement;
+  let pop: HTMLDivElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(timer));
+  createEffect(() => {
+    if (at() === null) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (t && (wrap.contains(t) || pop?.contains(t))) return;
+      clearTimeout(timer);
+      setDragging(false);
+      setAt(null);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    onCleanup(() => document.removeEventListener("pointerdown", onDown, true));
+  });
   const show = () => {
     clearTimeout(timer);
     const r = wrap.getBoundingClientRect();
@@ -173,7 +186,7 @@ export function HoverVolume(p: { label: string; value: () => number; set: (v: nu
       <Show when={at()}>
         {(a) => (
           <Portal>
-            <div class="stage-vol-anchor" style={{ left: `${a().x}px`, bottom: `${a().y}px` }} onPointerEnter={show} onPointerLeave={hide}>
+            <div ref={pop} class="stage-vol-anchor" style={{ left: `${a().x}px`, bottom: `${a().y}px` }} onPointerEnter={show} onPointerLeave={hide}>
               <VolumeTrack label={p.label} value={p.value} set={p.set} max={p.max} onDrag={(d) => { setDragging(d); if (!d) hide(); }} />
             </div>
           </Portal>

@@ -5,7 +5,9 @@ import GuildBar from "./components/layout/GuildBar";
 import ChannelSidebar from "./components/layout/ChannelSidebar";
 import ChatPane from "./components/layout/ChatPane";
 import MemberPane from "./components/layout/MemberPane";
+import MembersSlot from "./components/layout/MembersSlot";
 import VoiceStage, { stageShown } from "./components/layout/VoiceStage";
+import Collapse from "./components/common/Collapse";
 import Login from "./components/auth/Login";
 import Settings from "./components/settings/Settings";
 import PasswordPrompt from "./components/layout/PasswordPrompt";
@@ -99,10 +101,14 @@ export default function App() {
             <Show when={session.me || session.oopz}><ConnectionBar /></Show>
             <ChannelSidebar />
             <div class="stage-col">
-              <Show when={(session.me || session.oopz) && stageShown()}><VoiceStage /></Show>
+              <Collapse class="stage-slot" innerClass="stage-slot-inner" open={Boolean(session.me || session.oopz) && stageShown()} trackHeight>
+                <VoiceStage />
+              </Collapse>
               <div class="stage-row">
                 <ChatPane />
-                <Show when={ui.view !== DM_VIEW}><Show when={ui.showMembers} fallback={<aside class="members members-empty" aria-hidden="true" />}><MemberPane /></Show></Show>
+                <MembersSlot open={ui.view !== DM_VIEW && ui.showMembers}>
+                  <MemberPane />
+                </MembersSlot>
               </div>
             </div>
           </div>

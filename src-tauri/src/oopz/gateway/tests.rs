@@ -264,3 +264,39 @@ fn control_voice_disable_parses_string_and_number_disable_to() {
         25
     );
 }
+
+#[test]
+fn live_frame_updates_and_clears_cached_audience_limit() {
+    let cache = OopzCache::default();
+    let f_open = Frame {
+        event: 33,
+        body: json!({
+            "area": "a1",
+            "channel": "c1",
+            "uid": "u1",
+            "state": "OPEN",
+            "framerate": "60",
+            "dimensions": "1080p",
+            "peopleLimit": "25"
+        }),
+    };
+    let _ = handle_frame(&f_open, "me", &cache);
+    #[cfg(windows)]
+    assert_eq!(cache.live_audience_limit("c1", "u1"), 25);
+
+    let f_close = Frame {
+        event: 33,
+        body: json!({
+            "area": "a1",
+            "channel": "c1",
+            "uid": "u1",
+            "state": "CLOSE",
+            "framerate": "0",
+            "dimensions": "",
+            "peopleLimit": 0
+        }),
+    };
+    let _ = handle_frame(&f_close, "me", &cache);
+    #[cfg(windows)]
+    assert_eq!(cache.live_audience_limit("c1", "u1"), 0);
+}

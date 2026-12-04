@@ -83,6 +83,11 @@ struct Inner {
     channel_kind: HashMap<String, ChannelKind>,
     voice_channels: HashMap<String, Vec<String>>,
     voice_user_channel: HashMap<String, (String, String)>,
+    live_audience_limit: HashMap<(String, String), u32>,
+    live_limit_epoch: u64,
+    live_limit_seq: u64,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    live_limit_ver: HashMap<(String, String), u64>,
     messages: HashMap<String, CachedMessage>,
     message_order: VecDeque<String>,
     dm_targets: HashMap<String, String>,
@@ -99,6 +104,18 @@ struct Inner {
 }
 
 impl Inner {
+    fn bump_live_limit_key(&mut self, key: (String, String)) -> u64 {
+        self.live_limit_seq = self.live_limit_seq.wrapping_add(1);
+        if self.live_limit_seq == 0 {
+            self.live_limit_seq = 1;
+            self.live_limit_epoch = self.live_limit_epoch.wrapping_add(1);
+            self.live_limit_ver.clear();
+        }
+        let seq = self.live_limit_seq;
+        self.live_limit_ver.insert(key, seq);
+        seq
+    }
+
     fn merge_person_locked(&mut self, incoming: CachedPerson, overwrite_non_empty: bool) {
         if incoming.uid.is_empty() {
             return;
@@ -161,7 +178,11 @@ impl Default for OopzCache {
 impl OopzCache {
     pub(crate) fn clear(&self) {
         if let Ok(mut g) = self.inner.lock() {
-            *g = Inner::default();
+            let live_limit_epoch = g.live_limit_epoch.wrapping_add(1);
+            *g = Inner {
+                live_limit_epoch,
+                ..Inner::default()
+            };
         }
     }
 
@@ -224,7 +245,7 @@ impl OopzCache {
         }
     }
 
-    pub(crate) fn record_channels(&self, area_id: &str, list: &[Channel]) {
+    pub(crate) fn record_channels(&self, area_id: &str, list: &[Channel], members_synced: bool) {
         if let Ok(mut g) = self.inner.lock() {
             let current_ids: HashSet<&str> = list.iter().map(|ch| ch.id.as_str()).collect();
             let stale_ids: Vec<String> = g
@@ -242,6 +263,10 @@ impl OopzCache {
             if !stale_ids.is_empty() {
                 g.voice_user_channel
                     .retain(|_, (_, cid)| !stale_ids.iter().any(|old| old == cid));
+                g.live_audience_limit
+                    .retain(|(cid, _), _| !stale_ids.iter().any(|old| old == cid));
+                g.live_limit_ver
+                    .retain(|(cid, _), _| !stale_ids.iter().any(|old| old == cid));
             }
             let mut voice_ids = Vec::new();
             for ch in list {
@@ -249,9 +274,30 @@ impl OopzCache {
                 g.channel_kind.insert(ch.id.clone(), ch.kind);
                 if ch.kind == ChannelKind::Voice {
                     voice_ids.push(ch.id.clone());
+                    if members_synced || !ch.users.is_empty() {
+                        let live_uids: HashSet<&str> = ch
+                            .users
+                            .iter()
+                            .filter(|u| u.live.is_some())
+                            .map(|u| u.id.as_str())
+                            .collect();
+                        g.live_audience_limit.retain(|(cid, uid), _| {
+                            cid != &ch.id || live_uids.contains(uid.as_str())
+                        });
+                        g.live_limit_ver.retain(|(cid, uid), _| {
+                            cid != &ch.id || live_uids.contains(uid.as_str())
+                        });
+                    }
                     for u in &ch.users {
                         g.voice_user_channel
                             .insert(u.id.clone(), (area_id.to_owned(), ch.id.clone()));
+                        if let Some(limit) =
+                            u.live.as_ref().map(|l| l.audience_limit).filter(|&l| l > 0)
+                        {
+                            let key = (ch.id.clone(), u.id.clone());
+                            g.live_audience_limit.insert(key.clone(), limit);
+                            g.bump_live_limit_key(key);
+                        }
                         if !u.id.is_empty() && (!u.common_id.is_empty() || !u.pid.is_empty()) {
                             let name = if u.nickname.is_empty() {
                                 u.username.clone()
@@ -325,7 +371,89 @@ impl OopzCache {
             {
                 g.voice_user_channel.remove(uid);
             }
+            if !joined {
+                let key = (channel_id.to_owned(), uid.to_owned());
+                g.live_audience_limit.remove(&key);
+                g.live_limit_ver.remove(&key);
+            }
         }
+    }
+
+    pub(crate) fn set_live_audience_limit(&self, channel_id: &str, uid: &str, limit: u32) {
+        if channel_id.is_empty() || uid.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            let key = (channel_id.to_owned(), uid.to_owned());
+            if limit > 0 {
+                g.live_audience_limit.insert(key.clone(), limit);
+                g.bump_live_limit_key(key);
+            } else {
+                g.live_audience_limit.remove(&key);
+                g.live_limit_ver.remove(&key);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[must_use]
+    pub(crate) fn bump_live_audience_limit_version(
+        &self,
+        channel_id: &str,
+        uid: &str,
+    ) -> (u64, u64) {
+        if channel_id.is_empty() || uid.is_empty() {
+            return (0, 0);
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            let ver = g.bump_live_limit_key((channel_id.to_owned(), uid.to_owned()));
+            return (g.live_limit_epoch, ver);
+        }
+        (0, 0)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_live_audience_limit_if_version(
+        &self,
+        channel_id: &str,
+        uid: &str,
+        limit: u32,
+        expected: (u64, u64),
+    ) -> bool {
+        if channel_id.is_empty() || uid.is_empty() || expected.1 == 0 {
+            return false;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            let key = (channel_id.to_owned(), uid.to_owned());
+            if g.live_limit_epoch != expected.0
+                || g.live_limit_ver.get(&key).copied().unwrap_or(0) != expected.1
+            {
+                return false;
+            }
+            if limit > 0 {
+                g.live_audience_limit.insert(key.clone(), limit);
+                g.bump_live_limit_key(key);
+            } else {
+                g.live_audience_limit.remove(&key);
+                g.live_limit_ver.remove(&key);
+            }
+            return true;
+        }
+        false
+    }
+
+    #[cfg(windows)]
+    #[must_use]
+    pub(crate) fn live_audience_limit(&self, channel_id: &str, uid: &str) -> u32 {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.live_audience_limit
+                    .get(&(channel_id.to_owned(), uid.to_owned()))
+                    .copied()
+            })
+            .unwrap_or(0)
     }
 
     #[must_use]
@@ -524,6 +652,9 @@ impl OopzCache {
             g.channel_area.remove(channel_id);
             g.channel_kind.remove(channel_id);
             g.voice_user_channel.retain(|_, (_, cid)| cid != channel_id);
+            g.live_audience_limit
+                .retain(|(cid, _), _| cid != channel_id);
+            g.live_limit_ver.retain(|(cid, _), _| cid != channel_id);
             let mut voice_changed = false;
             for list in g.voice_channels.values_mut() {
                 let before = list.len();

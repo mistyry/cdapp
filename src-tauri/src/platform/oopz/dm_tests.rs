@@ -212,7 +212,7 @@ fn cache_merges_bot_and_system_flags_without_clobbering_true() {
             "https://cdn.oopz.cn/bot2.webp",
         )],
     );
-    cache.record_channels("area-1", &[vc]);
+    cache.record_channels("area-1", &[vc], true);
     let bot_after_voice = cache.person("u-robot-flag").unwrap();
     assert!(bot_after_voice.bot && !bot_after_voice.system);
 
@@ -478,7 +478,7 @@ fn record_channels_preserves_existing_fields_and_indexes_common_and_pid() {
             ),
         ],
     );
-    cache.record_channels("area-vc", &[vc]);
+    cache.record_channels("area-vc", &[vc], true);
 
     let kept = cache.person("u-vc-keep").unwrap();
     assert_eq!(kept.pid, "3001");

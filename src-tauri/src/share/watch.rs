@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
-use super::signaling::ShareSignaling;
+use super::signaling::{ShareSignaling, ViewerInfo};
 
 mod frames;
 mod pacing;
@@ -12,6 +12,9 @@ mod runner;
 mod tests;
 #[cfg(test)]
 mod tests_signaling;
+#[cfg(test)]
+mod tests_viewers;
+mod viewers;
 
 pub use self::frames::Frames;
 
@@ -35,6 +38,10 @@ pub enum WatchState {
     },
     Paused {
         paused: bool,
+    },
+    Viewers {
+        viewers: Vec<ViewerInfo>,
+        limit: Option<u32>,
     },
 }
 
@@ -94,15 +101,7 @@ impl Session {
         let vol = volume.clone();
         let done = tauri::async_runtime::spawn(async move {
             let r = runner::run(
-                signaling.as_ref(),
-                &req,
-                stop_rx,
-                control_rx,
-                &state,
-                out,
-                &vol,
-                voice,
-                rebuilt,
+                &signaling, &req, stop_rx, control_rx, &state, out, &vol, voice, rebuilt,
             )
             .await;
             let message = r.err().map(|e| {

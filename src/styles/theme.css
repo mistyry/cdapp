@@ -3,12 +3,14 @@
   --c-app: #e8ebf0;
   --c-app-solid: #e8ebf0;
   --c-panel: #f7f8fa;
+  --c-panel-edge: rgba(15, 23, 42, 0.05);
   --c-fill: rgba(46, 56, 77, 0.07);
   --c-hover: rgba(46, 56, 77, 0.045);
   --c-fill-solid: color-mix(in srgb, rgb(46, 56, 77) 7%, var(--c-panel));
   --c-hover-solid: color-mix(in srgb, rgb(46, 56, 77) 4.5%, var(--c-panel));
   --c-line: rgba(46, 56, 77, 0.09);
   --c-avatar: rgba(46, 56, 77, 0.09);
+  --c-scroll: var(--c-fill);
   --c-text: #2e303a;
   --c-text-2: rgba(46, 48, 58, 0.66);
   --c-text-3: rgba(46, 48, 58, 0.45);
@@ -22,6 +24,7 @@
   --c-fair: #e3b35c;
   --c-poor: #e58a8a;
   --c-float: #fbfcfd;
+  --c-float-glass: rgba(251, 252, 253, 0.9);
   --c-surface: #f7f8fa;
   --c-strong: rgba(46, 48, 58, 0.87);
   --c-danger-text: #f04747;
@@ -42,56 +45,83 @@
   --c-kmd-tips: #727b88;
   --c-kmd-pink: #c72c79;
   --c-kmd-purple: #6d28d9;
-  --shadow-menu: 0 4px 16px rgba(15, 23, 42, 0.12);
-  --shadow-volume: 0 4px 16px rgba(15, 23, 42, 0.14);
-  --shadow: 0 2px 12px rgba(30, 41, 59, 0.12), 0 0 0 1px rgba(30, 41, 59, 0.06);
+  --shadow-panel: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 0 0 1px var(--c-panel-edge);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--c-line);
+  --shadow-menu: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-volume: 0 8px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-dialog: 0 18px 48px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --shadow-tip: 0 4px 12px rgba(15, 23, 42, 0.2);
   --squircle: path("M 0 24 C 0 2.55 2.55 0 24 0 C 45.45 0 48 2.55 48 24 C 48 45.45 45.45 48 24 48 C 2.55 48 0 45.45 0 24");
+  --ease-panel: cubic-bezier(0.22, 1, 0.36, 1);
   --font: "PingFang SC", "Microsoft YaHei New", "Microsoft Yahei", "Microsoft JhengHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --c-app: #171b22;
-  --c-app-solid: #171b22;
-  --c-panel: #222832;
-  --c-fill: rgba(178, 196, 222, 0.1);
-  --c-hover: rgba(178, 196, 222, 0.065);
-  --c-fill-solid: color-mix(in srgb, rgb(178, 196, 222) 10%, var(--c-panel));
-  --c-hover-solid: color-mix(in srgb, rgb(178, 196, 222) 6.5%, var(--c-panel));
+  --c-app: #141820;
+  --c-app-solid: #141820;
+  --c-panel: #1f252f;
+  --c-panel-edge: rgba(186, 204, 230, 0.09);
+  --c-fill: rgba(178, 196, 222, 0.11);
+  --c-hover: rgba(178, 196, 222, 0.07);
+  --c-fill-solid: color-mix(in srgb, rgb(178, 196, 222) 11%, var(--c-panel));
+  --c-hover-solid: color-mix(in srgb, rgb(178, 196, 222) 7%, var(--c-panel));
   --c-line: rgba(178, 196, 222, 0.16);
-  --c-avatar: rgba(178, 196, 222, 0.16);
-  --c-text: #e5eaf2;
-  --c-text-2: #b5c1d1;
-  --c-text-3: #9ca9bb;
-  --c-placeholder: #99a5b7;
-  --c-brand-text: #79c3ff;
+  --c-avatar: rgba(178, 196, 222, 0.18);
+  --c-scroll: rgba(178, 196, 222, 0.22);
+  --c-text: #e8edf5;
+  --c-text-2: #b4c0d2;
+  --c-text-3: #96a4b8;
+  --c-placeholder: #92a0b4;
+  --c-brand-text: #7cc5ff;
   --c-good-text: #7cd49b;
-  --c-float: #2c3440;
-  --c-surface: #222832;
-  --c-strong: #f1f5fa;
+  --c-float: #29313e;
+  --c-float-glass: rgba(38, 46, 59, 0.9);
+  --c-surface: #1f252f;
+  --c-strong: #f2f6fc;
   --c-danger-text: #ff827a;
   --c-danger-label: #ff827a;
-  --c-tooltip: #3a4658;
-  --c-tooltip-soft: #3a4658;
-  --c-tooltip-text: #f1f5fa;
-  --c-overlay: rgba(0, 0, 0, 0.68);
-  --c-boot: #171b22;
-  --c-boot-text: #e5eaf2;
-  --c-kmd-primary: #79c3ff;
+  --c-tooltip: #374355;
+  --c-tooltip-soft: #374355;
+  --c-tooltip-text: #f2f6fc;
+  --c-overlay: rgba(6, 9, 14, 0.72);
+  --c-boot: #141820;
+  --c-boot-text: #e8edf5;
+  --c-kmd-primary: #7cc5ff;
   --c-kmd-success: #7cd49b;
   --c-kmd-danger: #ff827a;
   --c-kmd-warning: #f5b961;
   --c-kmd-info: #6dd3ff;
-  --c-kmd-secondary: #b5c1d1;
-  --c-kmd-body: #e5eaf2;
-  --c-kmd-tips: #9ca9bb;
+  --c-kmd-secondary: #b4c0d2;
+  --c-kmd-body: #e8edf5;
+  --c-kmd-tips: #96a4b8;
   --c-kmd-pink: #f48fb1;
   --c-kmd-purple: #c4a5ff;
-  --shadow-menu: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
-  --shadow-volume: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(178, 196, 222, 0.12);
+  --shadow-panel: 0 4px 14px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(214, 228, 248, 0.08), inset 0 0 0 1px var(--c-panel-edge);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--c-line);
+  --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(196, 214, 238, 0.16);
+  --shadow-volume: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(196, 214, 238, 0.16);
+  --shadow-dialog: 0 24px 60px rgba(0, 0, 0, 0.62), 0 6px 18px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(196, 214, 238, 0.16);
+  --shadow-tip: 0 6px 16px rgba(0, 0, 0, 0.45);
 }
-:root[data-backdrop] { --c-app: rgba(232, 235, 240, 0.5); }
-:root[data-backdrop][data-theme="dark"] { --c-app: rgba(23, 27, 34, 0.72); }
+:root[data-backdrop] {
+  --c-app: rgba(232, 235, 240, 0.56);
+  --shadow-panel: 0 4px 16px rgba(15, 23, 42, 0.1), 0 1px 3px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.78), inset 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+:root[data-backdrop][data-theme="dark"] {
+  --c-app: rgba(18, 22, 30, 0.78);
+  --shadow-panel: 0 6px 20px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(220, 234, 252, 0.12), inset 0 0 0 1px rgba(186, 204, 230, 0.1);
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root, :root[data-theme="dark"] { --c-float-glass: var(--c-float); }
+  :root[data-backdrop] {
+    --c-app: var(--c-app-solid);
+    --shadow-panel: 0 2px 8px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 0 0 1px var(--c-panel-edge);
+  }
+  :root[data-backdrop][data-theme="dark"] {
+    --c-app: var(--c-app-solid);
+    --shadow-panel: 0 4px 14px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(214, 228, 248, 0.08), inset 0 0 0 1px var(--c-panel-edge);
+  }
+}
 
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
@@ -105,7 +135,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 svg { display: block; flex: none; }
 ::-webkit-scrollbar { width: 4px; }
 ::-webkit-scrollbar-thumb { background: transparent; border-radius: 2px; }
-:hover::-webkit-scrollbar-thumb { background: var(--c-fill); }
+:hover::-webkit-scrollbar-thumb { background: var(--c-scroll); }
 
 .icon-btn {
   width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center;

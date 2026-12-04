@@ -249,6 +249,12 @@ fn handle_live_frame(body: &Value, cache: &OopzCache) -> Vec<GatewayEvent> {
     let res = parse_resolution_value(&str_any(&data, &["dimensions"]));
     let fps = parse_fps_value(&str_any(&data, &["framerate"]));
     let limit = u64_any(&data, &["peopleLimit"]);
+    let limit_u32 = u32::try_from(limit).unwrap_or(u32::MAX);
+    if in_live && limit_u32 > 0 {
+        cache.set_live_audience_limit(&channel, &uid, limit_u32);
+    } else if !in_live {
+        cache.set_live_audience_limit(&channel, &uid, 0);
+    }
     cache.emit_voice_bus(OopzVoiceBusEvent::PeerState {
         area: area.clone(),
         channel: channel.clone(),

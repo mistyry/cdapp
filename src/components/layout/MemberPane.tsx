@@ -76,7 +76,9 @@ function Row(p: { m: MemberDto }) {
 }
 
 export default function MemberPane() {
-  createEffect(on(() => ui.target, () => void ensureMembers()));
+  createEffect(on(() => [ui.view, ui.target, ui.showMembers] as const, () => {
+    if (ui.view !== DM_VIEW && ui.showMembers) void ensureMembers();
+  }));
   createEffect(() => {
     const t = ui.target;
     if (t.kind !== "channel" || guildPlatform(t.guildId) !== "oopz") return;
@@ -100,32 +102,34 @@ export default function MemberPane() {
   const pending = () => !list() || (!list()!.items.length && !list()!.failed && (list()!.loading || list()!.page === 0));
   return (
     <aside class="members" onScroll={onScroll}>
-      <Show when={!pending() && list()} fallback={<MemberSkeleton />}>
-        {(l) => (
-          <>
-            <For each={groups()}>
-              {(g) => {
-                const label = () => g.title || "身份组";
-                return (
-                  <>
-                    <div class="member-title" data-group-kind={g.kind}>
-                      <span class="member-title-name">{label()}</span>
-                      {" "}
-                      <span class="member-title-count">- {g.count}</span>
-                    </div>
-                    <For each={g.items}>{(m) => <Row m={m} />}</For>
-                  </>
-                );
-              }}
-            </For>
-            <Show when={l().loading}><div class="member-note">加载中</div></Show>
-            <Show when={l().failed}>
-              <div class="member-note">成员加载失败 <button class="retry" onClick={() => refreshMembers()}>重试</button></div>
-            </Show>
-            <Show when={!l().loading && !l().failed && !l().items.length && l().page > 0}><div class="member-note">没有成员</div></Show>
-          </>
-        )}
-      </Show>
+      <div class="members-content">
+        <Show when={!pending() && list()} fallback={<MemberSkeleton />}>
+          {(l) => (
+            <>
+              <For each={groups()}>
+                {(g) => {
+                  const label = () => g.title || "身份组";
+                  return (
+                    <>
+                      <div class="member-title" data-group-kind={g.kind}>
+                        <span class="member-title-name">{label()}</span>
+                        {" "}
+                        <span class="member-title-count">- {g.count}</span>
+                      </div>
+                      <For each={g.items}>{(m) => <Row m={m} />}</For>
+                    </>
+                  );
+                }}
+              </For>
+              <Show when={l().loading}><div class="member-note">加载中</div></Show>
+              <Show when={l().failed}>
+                <div class="member-note">成员加载失败 <button class="retry" onClick={() => refreshMembers()}>重试</button></div>
+              </Show>
+              <Show when={!l().loading && !l().failed && !l().items.length && l().page > 0}><div class="member-note">没有成员</div></Show>
+            </>
+          )}
+        </Show>
+      </div>
     </aside>
   );
 }

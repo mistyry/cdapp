@@ -11,6 +11,7 @@ bool g_timer = false;
 
 SRWLOCK g_cb_lock = SRWLOCK_INIT;
 volc_event_fn g_cb = nullptr;
+share_peer_fn g_peer_cb = nullptr;
 void* g_user = nullptr;
 
 void emit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d = 0) {
@@ -19,9 +20,17 @@ void emit(int32_t kind, int32_t a = 0, int32_t b = 0, int32_t c = 0, int32_t d =
     ReleaseSRWLockShared(&g_cb_lock);
 }
 
-void set_cb(volc_event_fn cb, void* user) {
+void emit_peer(int32_t joined, const char* uid) {
+    if (!uid || !*uid) return;
+    AcquireSRWLockShared(&g_cb_lock);
+    if (g_peer_cb) g_peer_cb(g_user, joined, uid);
+    ReleaseSRWLockShared(&g_cb_lock);
+}
+
+void set_cb(volc_event_fn cb, share_peer_fn peer_cb, void* user) {
     AcquireSRWLockExclusive(&g_cb_lock);
     g_cb = cb;
+    g_peer_cb = peer_cb;
     g_user = user;
     ReleaseSRWLockExclusive(&g_cb_lock);
 }
@@ -53,6 +62,7 @@ struct RoomHandler : IRTCRoomEventHandler {
     void onTokenWillExpire() override { emit(SHARE_EV_TOKEN_WILL_EXPIRE); }
     void onUserJoined(const UserInfo& info, int) override {
         if (!info.uid) return;
+        emit_peer(1, info.uid);
         const int n = lstrlenA(info.uid) + 1;
         char* uid = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, n));
         if (!uid) return;
@@ -61,6 +71,7 @@ struct RoomHandler : IRTCRoomEventHandler {
         if (!tid || !PostThreadMessageW(tid, volc_internal::WM_VOLC_PEER, 0, reinterpret_cast<LPARAM>(uid)))
             HeapFree(GetProcessHeap(), 0, uid);
     }
+    void onUserLeave(const char* uid, UserOfflineReason) override { emit_peer(0, uid); }
     void onLocalStreamStats(const LocalStreamStats& s) override {
         if (!s.is_screen) return;
         const LocalVideoStats& v = s.video_stats;
@@ -152,13 +163,14 @@ void teardown() {
         timeEndPeriod(1);
         g_timer = false;
     }
-    set_cb(nullptr, nullptr);
+    set_cb(nullptr, nullptr, nullptr);
     release_engine();
 }
 
 }
 
-extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, void* user, int32_t* sdk_rc) {
+extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, share_peer_fn peer_cb, void* user,
+                                   int32_t* sdk_rc) {
     int32_t rc = SHARE_ERR_NOT_STARTED;
     int32_t raw = 0;
     auto f = [&] {
@@ -167,7 +179,7 @@ extern "C" int32_t volc_live_start(const volc_live* live, volc_event_fn cb, void
             return;
         }
         volc_internal::close_preview();
-        set_cb(cb, user);
+        set_cb(cb, peer_cb, user);
         timeBeginPeriod(1);
         g_timer = true;
         if (!volc_internal::engine_for(live->app_id)) {

@@ -78,8 +78,12 @@ export default function ChannelItem(p: {
         data-ch-drag-id={p.c.id}
         data-ch-drag-group={p.groupId ?? ""}
         data-ch-drag-bucket={sortable() ? channelBucket(p.c) : undefined}
+        onMouseDown={(e) => {
+          if (e.button === 2) e.preventDefault();
+        }}
         onPointerDown={(e) => {
           armed =
+            e.button === 0 &&
             !(e.target as Element).closest(".channel-chat-btn") &&
             canJoin() &&
             document.activeElement === e.currentTarget;

@@ -3,7 +3,7 @@ use tokio::sync::oneshot;
 
 use super::bridge::{SourceKind, Vendor};
 use super::loopback::Scope;
-use super::signaling::Tier;
+use super::signaling::{Tier, ViewerInfo};
 use crate::error::AppResult;
 
 mod driver;
@@ -71,6 +71,10 @@ pub enum ShareEvent {
         fps: i32,
         width: i32,
         height: i32,
+    },
+    Viewers {
+        viewers: Vec<ViewerInfo>,
+        limit: Option<u32>,
     },
     Ended {
         message: Option<String>,

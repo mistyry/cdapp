@@ -109,7 +109,7 @@ pub(super) async fn channels(state: &Mutex<AppState>, guild_id: &str) -> AppResu
         cache.set_system_group(guild_id, &sys_gid);
     }
     if voice_ids.is_empty() {
-        cache.record_channels(guild_id, &channels);
+        cache.record_channels(guild_id, &channels, true);
         return Ok(channels);
     }
 
@@ -117,7 +117,7 @@ pub(super) async fn channels(state: &Mutex<AppState>, guild_id: &str) -> AppResu
         Ok(data) => data,
         Err(e) => {
             log::warn!("获取 OOPZ 语音频道成员失败：{e}");
-            cache.record_channels(guild_id, &channels);
+            cache.record_channels(guild_id, &channels, false);
             return Ok(channels);
         }
     };
@@ -159,7 +159,7 @@ pub(super) async fn channels(state: &Mutex<AppState>, guild_id: &str) -> AppResu
         cache_person_map(&cache, &persons, &nicknames);
         attach_voice_users(&mut channels, &members_data, &persons, &nicknames);
     }
-    cache.record_channels(guild_id, &channels);
+    cache.record_channels(guild_id, &channels, true);
     Ok(channels)
 }
 

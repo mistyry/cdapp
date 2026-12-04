@@ -13,7 +13,7 @@ use crate::commands::{AppState, expire_oopz, lock, oopz_api_and_cache, with_oopz
 use crate::error::{AppError, AppResult};
 use crate::oopz::api::{OopzApi, OopzProfile};
 use crate::oopz::auth::OopzCredential;
-use crate::oopz::cache::CachedPerson;
+use crate::oopz::cache::{CachedPerson, OopzCache};
 #[cfg(windows)]
 use crate::oopz::share::OopzShareSignaling;
 use crate::oopz::voice::OopzVoiceContext;
@@ -44,14 +44,7 @@ pub(super) fn golive_allowed(state: &Mutex<AppState>) -> AppResult<bool> {
     Ok(true)
 }
 
-pub(super) async fn prepare_voice_join(
-    state: &Mutex<AppState>,
-    channel_id: &str,
-) -> AppResult<PreparedVoice> {
-    let area_id = resolve_area_id(state, channel_id, None).await?;
-    let (api, cache, cred) = oopz_api_and_cache(state)?;
-    let signature = cred.signature.clone();
-    let profile = oopz_self_detail(state, &api, &cred).await?;
+fn remember_self_profile(cache: &OopzCache, profile: &OopzProfile) {
     cache.remember_person(CachedPerson {
         uid: profile.uid.clone(),
         pid: profile.pid.clone(),
@@ -61,6 +54,17 @@ pub(super) async fn prepare_voice_join(
         bot: false,
         system: false,
     });
+}
+
+pub(super) async fn prepare_voice_join(
+    state: &Mutex<AppState>,
+    channel_id: &str,
+) -> AppResult<PreparedVoice> {
+    let area_id = resolve_area_id(state, channel_id, None).await?;
+    let (api, cache, cred) = oopz_api_and_cache(state)?;
+    let signature = cred.signature.clone();
+    let profile = oopz_self_detail(state, &api, &cred).await?;
+    remember_self_profile(&cache, &profile);
     Ok(Box::new(OopzVoiceStarter {
         ctx: OopzVoiceContext {
             api,
@@ -93,6 +97,7 @@ pub(super) async fn prepare_share(
     let area_id = resolve_area_id(state, channel_id, None).await?;
     let (api, cache, cred) = oopz_api_and_cache(state)?;
     let profile = oopz_self_detail(state, &api, &cred).await?;
+    remember_self_profile(&cache, &profile);
     let signaling = OopzShareSignaling::new(api, cache, area_id, profile.pid);
     Ok(PreparedShare {
         user_id: cred.uid,
@@ -109,6 +114,7 @@ pub(super) async fn prepare_watch(
     let area_id = resolve_area_id(state, channel_id, None).await?;
     let (api, cache, cred) = oopz_api_and_cache(state)?;
     let profile = oopz_self_detail(state, &api, &cred).await?;
+    remember_self_profile(&cache, &profile);
     let signaling = OopzShareSignaling::new(api, cache, area_id, profile.pid);
     Ok(PreparedWatch {
         user_id: cred.uid,

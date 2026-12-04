@@ -2,20 +2,45 @@ import { createSignal } from "solid-js";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorText, type ThemeMode, type ThemeSnapshot } from "../lib/api";
+import { applyBackdrop, hasBackdrop, watchReducedTransparency } from "../lib/platform";
 
 export type { ThemeMode } from "../lib/api";
 export const [themeMode, updateMode] = createSignal<ThemeMode>("light", { equals: false });
 export const [themeError, updateError] = createSignal<string | null>(null);
 export const [themeSaving, updateSaving] = createSignal(false);
+export const [backdropActive, updateBackdrop] = createSignal(false);
 
 let confirmed: ThemeSnapshot = { mode: "light", revision: -1 };
 let initializing: Promise<void> | null = null;
 let writes = Promise.resolve();
 let request = 0;
 let nativeChange = 0;
+let backdropWatching = false;
+let heuristicBackdrop = false;
+let nativeBackdrop: boolean | null = null;
 
 function paint(theme: "light" | "dark") {
   document.documentElement.dataset.theme = theme;
+}
+
+function paintBackdrop() {
+  if (typeof document !== "undefined" && "pip" in document.documentElement.dataset) {
+    delete document.documentElement.dataset.backdrop;
+    updateBackdrop(false);
+    return;
+  }
+  const supported = nativeBackdrop ?? heuristicBackdrop;
+  updateBackdrop(applyBackdrop(supported));
+}
+
+export function initBackdrop(): void {
+  if (backdropWatching) return;
+  backdropWatching = true;
+  watchReducedTransparency(paintBackdrop);
+  void hasBackdrop().then((ok) => {
+    heuristicBackdrop = ok;
+    if (nativeBackdrop === null) paintBackdrop();
+  });
 }
 
 function bounded<T>(work: Promise<T>): Promise<T> {
@@ -43,6 +68,10 @@ async function apply(mode: ThemeMode) {
 async function accept(snapshot: ThemeSnapshot) {
   if (snapshot.revision < confirmed.revision) return;
   confirmed = snapshot;
+  if (typeof snapshot.backdrop === "boolean") {
+    nativeBackdrop = snapshot.backdrop;
+    paintBackdrop();
+  }
   if (!themeSaving()) await apply(snapshot.mode);
 }
 
